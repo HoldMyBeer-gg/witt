@@ -674,3 +674,12 @@ async fn the_place_box_is_drawn_like_the_cards() {
     // the same inside colour as a card
     assert_eq!(app.buffer()[(50, 2)].bg, Color::Rgb(28, 32, 44));
 }
+
+#[tokio::test]
+async fn the_place_box_frame_is_a_soft_blue_while_it_has_the_keyboard() {
+    use ratatui::style::Color;
+    let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
+    // the box has the keyboard from the start; its left edge is at (0, 2)
+    assert_eq!(app.buffer()[(0, 2)].symbol(), "▎");
+    assert_eq!(app.buffer()[(0, 2)].fg, Color::Rgb(143, 160, 216));
+}

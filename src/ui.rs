@@ -41,14 +41,16 @@ Footer {
     color: $text;
 }
 /* The place box wears the same thin frame and inside colour as the
-   cards. While it has the keyboard, textual-rs draws the frame in its
-   own focus colour. */
+   cards, and its frame brightens while it has the keyboard. */
 Input {
     border: inner #5c6686;
     border-title: "Place";
     background: #1c202c;
     height: 3;
     color: $foreground;
+}
+Input:focus {
+    border: inner #8fa0d8;
 }
 WeatherView {
     flex-grow: 1;
