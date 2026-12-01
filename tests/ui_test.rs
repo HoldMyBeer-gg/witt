@@ -40,15 +40,15 @@ async fn local<F: std::future::Future>(body: F) -> F::Output {
 
 /// Let workers finish and the screen settle until `want` shows up.
 async fn wait_for(app: &mut TestApp, want: &str) -> String {
-    for _ in 0..400 {
-        app.pilot().settle().await;
-        let text = screen_text(app);
-        if text.contains(want) {
-            return text;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    panic!("never saw {want:?} in:\n{}", screen_text(app));
+    let seen = app
+        .pilot()
+        .settle_until(
+            |app| screen_text(app).contains(want),
+            std::time::Duration::from_secs(2),
+        )
+        .await;
+    assert!(seen, "never saw {want:?} in:\n{}", screen_text(app));
+    screen_text(app)
 }
 
 /// A card's right edge anywhere below the place box, which has a
