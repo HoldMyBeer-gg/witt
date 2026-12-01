@@ -743,6 +743,8 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
         let label = format!("{}°", now.temp_f);
         let y = (height - 10) / 2;
         let ink = gfx::ink_for(clear.cell_colour(text_x, y / 2 + 2));
+        // a soft shadow lifts the digits off the sky
+        gfx::draw_number_shadow(&mut sky, &label, text_x, y, 2, 0.5, 0.4);
         gfx::draw_number(&mut sky, &label, text_x, y, 2, ink);
         text_x += gfx::number_width(&label, 2) + 3;
     }

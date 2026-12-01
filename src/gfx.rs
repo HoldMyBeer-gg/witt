@@ -249,6 +249,35 @@ pub fn number_width(text: &str, scale: usize) -> usize {
     (n * 3 + (n - 1)) * scale
 }
 
+/// The shadow a number drawn by [`draw_number`] at the same place would
+/// cast: its shape in black, `offset` logical pixels down and to the
+/// right, `alpha` strong. Draw it first, then the number over it.
+pub fn draw_number_shadow(
+    c: &mut Canvas,
+    text: &str,
+    x: usize,
+    y: usize,
+    scale: usize,
+    offset: f32,
+    alpha: f32,
+) {
+    let glyphs: Vec<[u8; 5]> = text.chars().map(glyph).collect();
+    let (left, top, size) = (x as f32 + offset, y as f32 + offset, scale as f32);
+    let width = number_width(text, scale) as f32;
+    let bounds = (left, top, left + width, top + 5.0 * size);
+    // one shape for the whole number, so strokes that touch do not
+    // darken twice where their shadows meet
+    fill(c, bounds, (0, 0, 0), alpha, |px, py| {
+        let (gx, gy) = ((px - left) / size, (py - top) / size);
+        if gx < 0.0 || gy < 0.0 {
+            return false;
+        }
+        let (cell, row) = (gx as usize, gy as usize);
+        let (index, col) = (cell / 4, cell % 4);
+        col < 3 && row < 5 && index < glyphs.len() && glyphs[index][row] & (0b100 >> col) != 0
+    });
+}
+
 /// Draw digits, a minus sign and a degree sign as blocky pixels.
 pub fn draw_number(c: &mut Canvas, text: &str, x: usize, y: usize, scale: usize, ink: Rgb) {
     for (i, ch) in text.chars().enumerate() {
@@ -1052,6 +1081,42 @@ mod tests {
         let mut c = Canvas::new(40, 16, sky);
         draw_sun_arc(&mut c, None);
         assert!((0..40).any(|x| (0..16).any(|y| c.get(x, y) != Some(sky))));
+    }
+
+    #[test]
+    fn a_number_can_cast_a_shadow_down_and_to_the_right() {
+        let sky = (120, 150, 200);
+        let white = (255, 255, 255);
+        let lit = |c: &Canvas| c.px.iter().filter(|&&p| p == white).count();
+        let dark = |c: &Canvas| c.px.iter().filter(|&&p| p.0 < sky.0 && p != white).count();
+
+        let mut plain = Canvas::scaled(20, 14, (8, 8), sky);
+        draw_number(&mut plain, "1", 4, 2, 2, white);
+        let mut shadowed = Canvas::scaled(20, 14, (8, 8), sky);
+        draw_number_shadow(&mut shadowed, "1", 4, 2, 2, 0.5, 0.5);
+        draw_number(&mut shadowed, "1", 4, 2, 2, white);
+
+        // the digit itself is untouched
+        assert_eq!(lit(&plain), lit(&shadowed));
+        // and darker sky shows beside it, where the plain one has none
+        assert_eq!(dark(&plain), 0);
+        assert!(dark(&shadowed) > 50, "{}", dark(&shadowed));
+        // below and right of the digit, not above and left of it
+        let (mut right_below, mut left_above) = (0, 0);
+        let row = 20 * 8;
+        for (i, &p) in shadowed.px.iter().enumerate() {
+            if p.0 < sky.0 && p != white {
+                let (x, y) = (i % row, i / row);
+                // the digit's box starts at logical (4, 2): real dot (32, 16)
+                if x < 32 || y < 16 {
+                    left_above += 1;
+                } else {
+                    right_below += 1;
+                }
+            }
+        }
+        assert_eq!(left_above, 0);
+        assert!(right_below > 50);
     }
 
     const ALL: [Kind; 7] = [
