@@ -1,0 +1,629 @@
+//! Forecast model, wttr.in JSON parsing, and the fetch call.
+
+/// Conditions right now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Now {
+    pub temp_f: i32,
+    pub feels_f: i32,
+    pub desc: String,
+    pub humidity: u32,
+    pub wind_mph: u32,
+    pub wind_dir: String,
+    pub code: u32,
+}
+
+/// One three-hour slot of a day.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hour {
+    /// Hour of day, 0 to 23.
+    pub hour: u32,
+    pub temp_f: i32,
+    pub rain_pct: u32,
+    pub desc: String,
+    pub code: u32,
+}
+
+/// One forecast day.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Day {
+    /// ISO date, for example 2026-11-30.
+    pub date: String,
+    pub max_f: i32,
+    pub min_f: i32,
+    pub sunrise: String,
+    pub sunset: String,
+    pub hours: Vec<Hour>,
+}
+
+/// A parsed forecast.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    pub place: String,
+    pub now: Now,
+    pub days: Vec<Day>,
+    /// Rough local time of the observation, in minutes after midnight,
+    /// worked out from the longitude.
+    pub local_minute: Option<u32>,
+    /// Which service the forecast came from.
+    pub source: String,
+}
+
+/// Broad kind of weather, used to pick art and colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Sun,
+    PartCloud,
+    Cloud,
+    Fog,
+    Rain,
+    Snow,
+    Thunder,
+}
+
+/// The wttr.in location string for what the user typed.
+///
+/// A bare five-digit number gets `,US` added: without it wttr.in matches
+/// some other place that shares the number.
+pub fn query_for(place: &str) -> String {
+    let place = place.trim();
+    if place.len() == 5 && place.bytes().all(|b| b.is_ascii_digit()) {
+        return format!("{place},US");
+    }
+    place.split_whitespace().collect::<Vec<_>>().join("+")
+}
+
+/// The JSON forecast URL for what the user typed.
+pub fn url_for(place: &str) -> String {
+    format!("https://wttr.in/{}?format=j1", query_for(place))
+}
+
+use serde_json::Value;
+
+fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("forecast is missing {key}"))
+}
+
+fn number<T: std::str::FromStr>(v: &Value, key: &str) -> Result<T, String> {
+    text(v, key)?
+        .trim()
+        .parse()
+        .map_err(|_| format!("forecast has a bad {key}"))
+}
+
+/// wttr.in wraps some strings as `[{"value": "..."}]`.
+fn wrapped<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+    v.get(key)
+        .and_then(|a| a.get(0))
+        .and_then(|o| o.get("value"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or_else(|| format!("forecast is missing {key}"))
+}
+
+fn first<'a>(v: &'a Value, key: &str) -> Result<&'a Value, String> {
+    v.get(key)
+        .and_then(|a| a.get(0))
+        .ok_or_else(|| format!("forecast is missing {key}"))
+}
+
+/// Parse a wttr.in `format=j1` body.
+pub fn parse(json: &str) -> Result<Report, String> {
+    let root: Value = serde_json::from_str(json).map_err(|_| {
+        let line = json.lines().next().unwrap_or("").trim();
+        if line.is_empty() {
+            "the weather service sent nothing back".to_string()
+        } else {
+            line.chars().take(80).collect()
+        }
+    })?;
+
+    let area = first(&root, "nearest_area")?;
+    let name = wrapped(area, "areaName")?;
+    let region = wrapped(area, "region").unwrap_or("");
+    let place = if region.is_empty() || region == name {
+        name.to_string()
+    } else {
+        format!("{name}, {region}")
+    };
+
+    let cur = first(&root, "current_condition")?;
+    let now = Now {
+        temp_f: number(cur, "temp_F")?,
+        feels_f: number(cur, "FeelsLikeF")?,
+        desc: wrapped(cur, "weatherDesc")?.to_string(),
+        humidity: number(cur, "humidity")?,
+        wind_mph: number(cur, "windspeedMiles")?,
+        wind_dir: text(cur, "winddir16Point")?.to_string(),
+        code: number(cur, "weatherCode")?,
+    };
+
+    let mut days = Vec::new();
+    let list = root
+        .get("weather")
+        .and_then(Value::as_array)
+        .ok_or("forecast is missing weather")?;
+    for d in list {
+        let astro = first(d, "astronomy")?;
+        let mut hours = Vec::new();
+        let slots = d
+            .get("hourly")
+            .and_then(Value::as_array)
+            .ok_or("forecast is missing hourly")?;
+        for h in slots {
+            // "time" is 0, 300, 600 ... 2100
+            let time: u32 = number(h, "time")?;
+            hours.push(Hour {
+                hour: time / 100,
+                temp_f: number(h, "tempF")?,
+                rain_pct: number(h, "chanceofrain")?,
+                desc: wrapped(h, "weatherDesc")?.to_string(),
+                code: number(h, "weatherCode")?,
+            });
+        }
+        days.push(Day {
+            date: text(d, "date")?.to_string(),
+            max_f: number(d, "maxtempF")?,
+            min_f: number(d, "mintempF")?,
+            sunrise: text(astro, "sunrise")?.to_string(),
+            sunset: text(astro, "sunset")?.to_string(),
+            hours,
+        });
+    }
+
+    Ok(Report {
+        place,
+        now,
+        days,
+        local_minute: local_minute(cur, area),
+        source: WTTR.to_string(),
+    })
+}
+
+/// "07:36 AM" to minutes after midnight.
+pub fn clock_minutes(s: &str) -> Option<u32> {
+    let mut parts = s.split_whitespace();
+    let (h, m) = parts.next()?.split_once(':')?;
+    let half = parts.next()?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    if h == 0 || h > 12 || m > 59 {
+        return None;
+    }
+    match half {
+        "AM" => Some(h % 12 * 60 + m),
+        "PM" => Some((h % 12 + 12) * 60 + m),
+        _ => None,
+    }
+}
+
+/// The observation time is UTC; four minutes of clock per degree of
+/// longitude moves it to rough local time, with no time zone table.
+fn local_minute(cur: &Value, area: &Value) -> Option<u32> {
+    let utc = clock_minutes(text(cur, "observation_time").ok()?)? as i64;
+    let lon: f64 = number(area, "longitude").ok()?;
+    Some((utc + (lon * 4.0).round() as i64).rem_euclid(1440) as u32)
+}
+
+/// Weekday name for an ISO date, for example "Mon".
+pub fn weekday(date: &str) -> Option<&'static str> {
+    let mut parts = date.split('-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: usize = parts.next()?.parse().ok()?;
+    let d: i32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Sakamoto's method
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if m < 3 { y - 1 } else { y };
+    let w = (y + y / 4 - y / 100 + y / 400 + T[m - 1] + d).rem_euclid(7);
+    Some(["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][w as usize])
+}
+
+/// Clock label for an hour of day, for example "3pm".
+pub fn hour_label(hour: u32) -> String {
+    let half = if hour % 24 < 12 { "am" } else { "pm" };
+    let h = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!("{h}{half}")
+}
+
+/// Map a WorldWeatherOnline condition code to a kind.
+pub fn kind_for(code: u32) -> Kind {
+    match code {
+        113 => Kind::Sun,
+        116 => Kind::PartCloud,
+        143 | 248 | 260 => Kind::Fog,
+        200 | 386 | 389 | 392 | 395 => Kind::Thunder,
+        179 | 182 | 227 | 230 | 317 | 320 | 323 | 326 | 329 | 332 | 335 | 338 | 350 | 362 | 365
+        | 368 | 371 | 374 | 377 => Kind::Snow,
+        176 | 185 | 263 | 266 | 281 | 284 | 293 | 296 | 299 | 302 | 305 | 308 | 311 | 314 | 353
+        | 356 | 359 => Kind::Rain,
+        _ => Kind::Cloud,
+    }
+}
+
+/// How hard it is coming down for a condition code: about 0.5 for
+/// light, 1.0 for moderate, 1.6 for heavy.
+pub fn heaviness(code: u32) -> f32 {
+    match code {
+        230 | 305 | 308 | 314 | 335 | 338 | 359 | 371 | 377 | 389 | 395 => 1.6,
+        176 | 179 | 182 | 185 | 263 | 266 | 281 | 293 | 296 | 311 | 317 | 323 | 326 | 353 | 362
+        | 368 | 374 | 386 | 392 => 0.5,
+        _ => 1.0,
+    }
+}
+
+/// The compass bearing, in degrees clockwise from north, of a point
+/// such as "SSW".
+pub fn bearing(dir: &str) -> Option<f32> {
+    const POINTS: [&str; 16] = [
+        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW",
+        "NW", "NNW",
+    ];
+    let dir = dir.trim().to_uppercase();
+    POINTS
+        .iter()
+        .position(|p| *p == dir)
+        .map(|i| i as f32 * 22.5)
+}
+
+/// The dewpoint for a temperature and relative humidity, by the Magnus
+/// formula.
+pub fn dewpoint_f(temp_f: i32, humidity: u32) -> i32 {
+    let c = (temp_f as f64 - 32.0) / 1.8;
+    let rh = (humidity.clamp(1, 100) as f64) / 100.0;
+    let gamma = rh.ln() + 17.625 * c / (243.04 + c);
+    let dew_c = 243.04 * gamma / (17.625 - gamma);
+    (dew_c * 1.8 + 32.0).round() as i32
+}
+
+/// A word for a wind speed.
+pub fn wind_word(mph: u32) -> &'static str {
+    match mph {
+        0 => "Calm",
+        1..=7 => "Light",
+        8..=19 => "Breezy",
+        20..=34 => "Windy",
+        _ => "Strong",
+    }
+}
+
+/// A word for a relative humidity.
+pub fn humidity_word(pct: u32) -> &'static str {
+    match pct {
+        0..=29 => "Dry",
+        30..=59 => "Comfortable",
+        _ => "High",
+    }
+}
+
+impl Report {
+    /// The next `n` three-hour slots, starting with the one in progress,
+    /// each with the index of its day.
+    pub fn upcoming(&self, n: usize) -> Vec<(usize, &Hour)> {
+        let now = self.local_minute.unwrap_or(0);
+        self.days
+            .iter()
+            .enumerate()
+            .flat_map(|(i, day)| day.hours.iter().map(move |h| (i, h)))
+            .filter(|(i, h)| *i > 0 || h.hour * 60 + 180 > now)
+            .take(n)
+            .collect()
+    }
+}
+
+impl Day {
+    /// Highest rain chance across the day's slots.
+    pub fn rain_pct(&self) -> u32 {
+        self.hours.iter().map(|h| h.rain_pct).max().unwrap_or(0)
+    }
+
+    /// The condition code nearest midday.
+    pub fn code(&self) -> u32 {
+        self.hours
+            .iter()
+            .min_by_key(|h| h.hour.abs_diff(12))
+            .map(|h| h.code)
+            .unwrap_or(0)
+    }
+
+    /// The description nearest midday.
+    pub fn desc(&self) -> &str {
+        self.hours
+            .iter()
+            .min_by_key(|h| h.hour.abs_diff(12))
+            .map(|h| h.desc.as_str())
+            .unwrap_or("")
+    }
+}
+
+/// Fetch and parse the forecast. Blocks; call it off the UI thread.
+///
+/// Uses the system `curl`, so the build needs no TLS library.
+pub const WTTR: &str = "wttr.in";
+
+/// One line saying why a download failed, from what curl printed.
+pub fn brief(curl_stderr: &str) -> String {
+    let line = curl_stderr.lines().next().unwrap_or("").trim();
+    let line = match line.split_once(") ") {
+        Some((head, rest)) if head.starts_with("curl: (") => rest,
+        _ => line,
+    };
+    if let Some(status) = line.strip_prefix("The requested URL returned error: ") {
+        return format!("HTTP {status}");
+    }
+    if line.is_empty() {
+        "the download failed".to_string()
+    } else {
+        line.to_string()
+    }
+}
+
+fn curl(url: &str, fail_on_error_status: bool) -> Result<String, String> {
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args(["-sS", "-m", "20", "-A", "weather-tui/0.1"]);
+    if fail_on_error_status {
+        cmd.arg("-f");
+    }
+    let out = cmd
+        .arg(url)
+        .output()
+        .map_err(|e| format!("could not run curl: {e}"))?;
+    if !out.status.success() {
+        return Err(brief(&String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Download a page. An error status from the server is a failure.
+pub fn get(url: &str) -> Result<String, String> {
+    curl(url, true)
+}
+
+/// Download a page, keeping the body even when the server answers with
+/// an error status, for services that explain themselves there.
+pub fn get_any(url: &str) -> Result<String, String> {
+    curl(url, false)
+}
+
+fn fetch_wttr(place: &str) -> Result<Report, String> {
+    parse(&get(&url_for(place))?)
+}
+
+/// A named way of getting a forecast for a typed place.
+pub type Source<'a> = (&'a str, &'a dyn Fn(&str) -> Result<Report, String>);
+
+/// Ask each source in turn and keep the first forecast. If none
+/// answers, the error has one line per source saying why.
+pub fn first_good(sources: &[Source], place: &str) -> Result<Report, String> {
+    let mut reasons = Vec::new();
+    for (name, ask) in sources {
+        match ask(place) {
+            Ok(mut report) => {
+                report.source = name.to_string();
+                return Ok(report);
+            }
+            Err(why) => reasons.push(format!("{name}: {why}")),
+        }
+    }
+    Err(reasons.join("\n"))
+}
+
+/// Fetch a forecast: wttr.in first, then the US weather service.
+pub fn fetch(place: &str) -> Result<Report, String> {
+    first_good(
+        &[(WTTR, &fetch_wttr), (crate::nws::NAME, &crate::nws::fetch)],
+        place,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEATTLE: &str = include_str!("../tests/fixtures/seattle.json");
+
+    #[test]
+    fn a_us_zip_gets_the_country_added() {
+        assert_eq!(query_for("98101"), "98101,US");
+        assert_eq!(query_for(" 98101 "), "98101,US");
+    }
+
+    #[test]
+    fn a_city_keeps_its_name_with_spaces_as_plus() {
+        assert_eq!(query_for("Los Angeles"), "Los+Angeles");
+        assert_eq!(query_for("981011"), "981011");
+    }
+
+    #[test]
+    fn an_empty_place_means_wherever_the_ip_is() {
+        assert_eq!(query_for(""), "");
+        assert_eq!(url_for(""), "https://wttr.in/?format=j1");
+        assert_eq!(url_for("98101"), "https://wttr.in/98101,US?format=j1");
+    }
+
+    #[test]
+    fn parse_reads_the_place_and_current_conditions() {
+        let r = parse(SEATTLE).unwrap();
+        assert_eq!(r.place, "Seattle, Washington");
+        assert_eq!(r.now.temp_f, 53);
+        assert_eq!(r.now.feels_f, 48);
+        assert_eq!(r.now.desc, "Overcast");
+        assert_eq!(r.now.humidity, 77);
+        assert_eq!(r.now.wind_mph, 19);
+        assert_eq!(r.now.wind_dir, "S");
+        assert_eq!(r.now.code, 122);
+    }
+
+    #[test]
+    fn parse_works_out_the_local_time_from_the_longitude() {
+        // observed 04:30 UTC at 122.331 W: 270 - 489 minutes, wrapped
+        let r = parse(SEATTLE).unwrap();
+        assert_eq!(r.local_minute, Some(1221));
+    }
+
+    #[test]
+    fn a_day_takes_its_code_from_midday() {
+        let r = parse(SEATTLE).unwrap();
+        assert_eq!(r.days[0].code(), r.days[0].hours[4].code);
+    }
+
+    #[test]
+    fn parse_reads_three_days_of_eight_slots() {
+        let r = parse(SEATTLE).unwrap();
+        assert_eq!(r.days.len(), 3);
+        let d = &r.days[0];
+        assert_eq!(d.date, "2026-11-30");
+        assert_eq!((d.max_f, d.min_f), (52, 45));
+        assert_eq!(d.sunrise, "07:36 AM");
+        assert_eq!(d.sunset, "04:20 PM");
+        assert_eq!(d.hours.len(), 8);
+        assert_eq!(d.hours[0].hour, 0);
+        assert_eq!(d.hours[0].temp_f, 45);
+        assert_eq!(d.hours[0].rain_pct, 38);
+        assert_eq!(d.hours[0].desc, "Patchy rain nearby");
+        assert_eq!(d.hours[4].hour, 12);
+        assert_eq!(d.hours[7].hour, 21);
+    }
+
+    #[test]
+    fn a_day_reports_its_worst_rain_chance_and_midday_words() {
+        let r = parse(SEATTLE).unwrap();
+        let d = &r.days[0];
+        let worst = d.hours.iter().map(|h| h.rain_pct).max().unwrap();
+        assert_eq!(d.rain_pct(), worst);
+        assert_eq!(d.desc(), d.hours[4].desc);
+    }
+
+    #[test]
+    fn parse_rejects_a_body_that_is_not_a_forecast() {
+        assert!(parse("Unknown location; please try ~47.6,-122.3").is_err());
+        assert!(parse("{}").is_err());
+    }
+
+    #[test]
+    fn weekday_names_the_day() {
+        assert_eq!(weekday("2026-11-30"), Some("Mon"));
+        assert_eq!(weekday("2026-12-01"), Some("Tue"));
+        assert_eq!(weekday("2024-02-29"), Some("Thu"));
+        assert_eq!(weekday("nonsense"), None);
+    }
+
+    #[test]
+    fn hour_labels_use_a_twelve_hour_clock() {
+        assert_eq!(hour_label(0), "12am");
+        assert_eq!(hour_label(3), "3am");
+        assert_eq!(hour_label(12), "12pm");
+        assert_eq!(hour_label(21), "9pm");
+    }
+
+    #[test]
+    fn codes_map_to_kinds() {
+        assert_eq!(kind_for(113), Kind::Sun);
+        assert_eq!(kind_for(116), Kind::PartCloud);
+        assert_eq!(kind_for(122), Kind::Cloud);
+        assert_eq!(kind_for(248), Kind::Fog);
+        assert_eq!(kind_for(176), Kind::Rain);
+        assert_eq!(kind_for(353), Kind::Rain);
+        assert_eq!(kind_for(338), Kind::Snow);
+        assert_eq!(kind_for(389), Kind::Thunder);
+        assert_eq!(kind_for(999), Kind::Cloud);
+    }
+
+    #[test]
+    fn heavy_codes_weigh_more_than_light_ones() {
+        // 308 heavy rain, 296 light rain, 302 moderate rain
+        assert!(heaviness(308) > heaviness(302));
+        assert!(heaviness(302) > heaviness(296));
+        // 338 heavy snow, 326 light snow
+        assert!(heaviness(338) > heaviness(326));
+    }
+
+    #[test]
+    fn the_first_source_that_answers_wins() {
+        let report = parse(SEATTLE).unwrap();
+        let good = move |_: &str| Ok(report.clone());
+        let down = |_: &str| Err("HTTP 500".to_string());
+        let sources: [Source; 2] = [("first", &down), ("second", &good)];
+        let got = first_good(&sources, "Seattle").unwrap();
+        assert_eq!(got.source, "second");
+    }
+
+    #[test]
+    fn when_every_source_fails_each_reason_is_listed() {
+        let down = |_: &str| Err("HTTP 500".to_string());
+        let lost = |_: &str| Err("no place called Zzzq".to_string());
+        let sources: [Source; 2] = [("first", &down), ("second", &lost)];
+        let why = first_good(&sources, "Zzzq").unwrap_err();
+        assert_eq!(why, "first: HTTP 500\nsecond: no place called Zzzq");
+    }
+
+    #[test]
+    fn a_report_from_wttr_says_so() {
+        assert_eq!(parse(SEATTLE).unwrap().source, "wttr.in");
+    }
+
+    #[test]
+    fn a_failed_download_is_put_briefly() {
+        let curl = "curl: (22) The requested URL returned error: 500";
+        assert_eq!(brief(curl), "HTTP 500");
+        assert_eq!(
+            brief("curl: (28) Connection timed out after 20002 milliseconds"),
+            "Connection timed out after 20002 milliseconds"
+        );
+        assert_eq!(brief(""), "the download failed");
+    }
+
+    #[test]
+    fn compass_points_become_degrees() {
+        assert_eq!(bearing("N"), Some(0.0));
+        assert_eq!(bearing("E"), Some(90.0));
+        assert_eq!(bearing("SSW"), Some(202.5));
+        assert_eq!(bearing("NNW"), Some(337.5));
+        assert_eq!(bearing(""), None);
+        assert_eq!(bearing("calm"), None);
+    }
+
+    #[test]
+    fn dewpoint_follows_the_temperature_and_the_damp() {
+        // saturated air: the dewpoint is the temperature
+        assert_eq!(dewpoint_f(60, 100), 60);
+        // 70 degrees at half humidity is close to 50
+        assert!(
+            (dewpoint_f(70, 50) - 50).abs() <= 1,
+            "{}",
+            dewpoint_f(70, 50)
+        );
+        assert!(dewpoint_f(70, 20) < dewpoint_f(70, 50));
+    }
+
+    #[test]
+    fn wind_and_humidity_get_a_word() {
+        assert_eq!(wind_word(0), "Calm");
+        assert_eq!(wind_word(5), "Light");
+        assert_eq!(wind_word(13), "Breezy");
+        assert_eq!(wind_word(25), "Windy");
+        assert_eq!(wind_word(45), "Strong");
+        assert_eq!(humidity_word(20), "Dry");
+        assert_eq!(humidity_word(45), "Comfortable");
+        assert_eq!(humidity_word(96), "High");
+    }
+
+    #[test]
+    fn the_hours_ahead_start_from_now_and_run_into_tomorrow() {
+        // the fixture's observation is early afternoon, local time
+        let mut report = parse(SEATTLE).unwrap();
+        report.local_minute = Some(13 * 60 + 20);
+        let ahead = report.upcoming(6);
+        let hours: Vec<(usize, u32)> = ahead.iter().map(|(day, h)| (*day, h.hour)).collect();
+        // the slot in progress, then the rest of today, then tomorrow
+        assert_eq!(hours, [(0, 12), (0, 15), (0, 18), (0, 21), (1, 0), (1, 3)]);
+        // with no clock to go by, the whole day is ahead
+        report.local_minute = None;
+        assert_eq!(report.upcoming(2)[0].1.hour, 0);
+    }
+}

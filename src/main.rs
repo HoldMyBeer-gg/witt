@@ -1,0 +1,29 @@
+use textual_rs::App;
+use weather_tui::ui::{WeatherScreen, CSS};
+
+const HELP: &str = "\
+weather-tui [place]
+
+  place     a US zip code or a city name; leave it out to go by your IP address
+  --still   start with the falling rain and snow switched off
+
+Keys: Enter loads what you typed, Ctrl+R refreshes, Ctrl+T switches the
+falling rain and snow on or off, Ctrl+Q quits.";
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let still = args.iter().any(|a| a == "--still");
+    let words: Vec<&str> = args
+        .iter()
+        .filter(|a| *a != "--still")
+        .map(String::as_str)
+        .collect();
+    let place = words.join(" ");
+    let mut app =
+        App::new(move || Box::new(WeatherScreen::new(&place).with_motion(!still))).with_css(CSS);
+    app.run()
+}

@@ -1,0 +1,13 @@
+[package]
+name = "weather-tui"
+version = "0.1.0"
+edition = "2021"
+description = "A terminal weather screen built on textual-rs"
+
+[dependencies]
+textual-rs = { version = "0.6.2", features = ["images"] }
+ratatui = { version = "0.30.0", features = ["crossterm_0_29"] }
+crossterm = "0.29.0"
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+serde_json = "1"
+anyhow = "1"

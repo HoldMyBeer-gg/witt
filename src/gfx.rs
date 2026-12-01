@@ -1,0 +1,1243 @@
+//! Pure drawing helpers: sky colours, a pixel canvas, icons, big digits,
+//! the temperature curve and the screen plan. Nothing here touches the
+//! terminal except `Canvas::paint`.
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Color;
+use textual_rs::canvas::half_block_cell;
+
+use crate::weather::Kind;
+
+pub type Rgb = (u8, u8, u8);
+
+/// Part of the day, for tinting the sky.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Night,
+    Dawn,
+    Day,
+    Dusk,
+}
+
+/// A grid of square pixels, two per terminal cell vertically.
+///
+/// Drawing is done in those logical pixels whatever the scale. A scaled
+/// canvas holds several real dots for each one, so the same shapes come
+/// out sharper on a terminal that can show true pixels.
+#[derive(Clone)]
+pub struct Canvas {
+    /// Size in logical pixels.
+    w: usize,
+    h: usize,
+    /// Real dots across and down for each logical pixel.
+    sx: usize,
+    sy: usize,
+    /// The real dots, `w * sx` to a row.
+    px: Vec<Rgb>,
+}
+
+pub use crate::weather::clock_minutes;
+
+/// Minutes either side of sunrise or sunset that count as dawn or dusk.
+const TWILIGHT: u32 = 45;
+
+/// Which part of the day `now` falls in. All three are minutes after midnight.
+pub fn phase(now: u32, sunrise: u32, sunset: u32) -> Phase {
+    if now.abs_diff(sunrise) <= TWILIGHT {
+        Phase::Dawn
+    } else if now.abs_diff(sunset) <= TWILIGHT {
+        Phase::Dusk
+    } else if now > sunrise && now < sunset {
+        Phase::Day
+    } else {
+        Phase::Night
+    }
+}
+
+fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    (ch(a.0, b.0), ch(a.1, b.1), ch(a.2, b.2))
+}
+
+fn day_sky(kind: Kind) -> (Rgb, Rgb) {
+    match kind {
+        Kind::Sun | Kind::PartCloud => ((38, 110, 200), (125, 185, 238)),
+        Kind::Cloud => ((96, 108, 124), (150, 160, 172)),
+        Kind::Fog => ((140, 146, 152), (186, 190, 194)),
+        Kind::Rain => ((70, 84, 104), (120, 134, 150)),
+        Kind::Snow => ((150, 165, 186), (212, 222, 232)),
+        Kind::Thunder => ((52, 54, 74), (96, 98, 116)),
+    }
+}
+
+fn night_sky(kind: Kind) -> (Rgb, Rgb) {
+    match kind {
+        Kind::Sun | Kind::PartCloud => ((6, 8, 30), (26, 32, 78)),
+        Kind::Cloud => ((16, 18, 26), (44, 48, 60)),
+        Kind::Fog => ((30, 32, 38), (62, 66, 72)),
+        Kind::Rain => ((12, 16, 28), (36, 44, 60)),
+        Kind::Snow => ((34, 40, 54), (78, 86, 100)),
+        Kind::Thunder => ((10, 10, 20), (34, 34, 50)),
+    }
+}
+
+/// Top and bottom colours of the sky behind the current conditions.
+pub fn sky(kind: Kind, phase: Phase) -> (Rgb, Rgb) {
+    match phase {
+        Phase::Day => day_sky(kind),
+        Phase::Night => night_sky(kind),
+        Phase::Dawn | Phase::Dusk => {
+            if matches!(kind, Kind::Sun | Kind::PartCloud) {
+                ((52, 58, 120), (244, 150, 88))
+            } else {
+                let (dt, db) = day_sky(kind);
+                let (nt, nb) = night_sky(kind);
+                (
+                    mix(dt, nt, 0.5),
+                    mix(mix(db, nb, 0.5), (220, 140, 100), 0.3),
+                )
+            }
+        }
+    }
+}
+
+/// A colour for a Fahrenheit temperature, blue when cold through red when hot.
+pub fn temp_colour(f: i32) -> Rgb {
+    const STOPS: [(i32, Rgb); 7] = [
+        (10, (120, 150, 255)),
+        (32, (90, 190, 255)),
+        (50, (90, 220, 190)),
+        (65, (150, 225, 110)),
+        (78, (250, 215, 80)),
+        (90, (255, 150, 60)),
+        (105, (250, 80, 70)),
+    ];
+    if f <= STOPS[0].0 {
+        return STOPS[0].1;
+    }
+    for pair in STOPS.windows(2) {
+        let ((lo, a), (hi, b)) = (pair[0], pair[1]);
+        if f <= hi {
+            return mix(a, b, (f - lo) as f32 / (hi - lo) as f32);
+        }
+    }
+    STOPS[STOPS.len() - 1].1
+}
+
+fn luma(c: Rgb) -> u32 {
+    (c.0 as u32 * 3 + c.1 as u32 * 6 + c.2 as u32) / 10
+}
+
+/// A text colour that reads on `bg`.
+pub fn ink_for(bg: Rgb) -> Rgb {
+    if luma(bg) > 150 {
+        (20, 24, 32)
+    } else {
+        (245, 247, 250)
+    }
+}
+
+/// The dot row of the temperature line for each dot column.
+///
+/// `width` and `height` are in dots. Row 0 is the top. The points sit at
+/// the centre of equal slots and are joined with an eased blend.
+pub fn curve(temps: &[i32], width: usize, height: usize) -> Vec<usize> {
+    if temps.is_empty() || width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let n = temps.len();
+    let lo = *temps.iter().min().unwrap() as f32;
+    let hi = *temps.iter().max().unwrap() as f32;
+    (0..width)
+        .map(|x| {
+            if hi == lo {
+                return height / 2;
+            }
+            let p = ((x as f32 + 0.5) * n as f32 / width as f32 - 0.5).clamp(0.0, (n - 1) as f32);
+            let i = (p.floor() as usize).min(n - 1);
+            let j = (i + 1).min(n - 1);
+            let t = p - i as f32;
+            let eased = (1.0 - (std::f32::consts::PI * t).cos()) / 2.0;
+            let v = temps[i] as f32 + (temps[j] - temps[i]) as f32 * eased;
+            let y = ((hi - v) / (hi - lo) * (height - 1) as f32).round() as usize;
+            y.min(height - 1)
+        })
+        .collect()
+}
+
+/// How many eighths of a cell a rain bar of `rows` cells fills for `pct`.
+/// Any chance above zero shows at least a sliver.
+pub fn rain_eighths(pct: u32, rows: u16) -> u16 {
+    let total = rows as u32 * 8;
+    let pct = pct.min(100);
+    if pct == 0 {
+        return 0;
+    }
+    ((pct * total + 50) / 100).max(1) as u16
+}
+
+/// The big pixel temperature needs at least this many columns.
+pub const BIG_TEMP_COLS: u16 = 70;
+
+/// Columns for each of the eight three-hour slots.
+pub fn slot_w(width: u16) -> u16 {
+    (width.saturating_sub(4) / 8).clamp(5, 9)
+}
+
+/// Columns for each of the three day cards.
+pub fn card_w(width: u16) -> u16 {
+    (width.saturating_sub(6) / 3).min(34)
+}
+
+/// Split `text` over two lines of at most `room` characters, breaking
+/// between words where it can. What still does not fit is cut.
+pub fn wrap2(text: &str, room: usize) -> (String, String) {
+    let cut = |s: &str| s.chars().take(room).collect::<String>();
+    if text.chars().count() <= room {
+        return (text.to_string(), String::new());
+    }
+    let mut first = String::new();
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.peek() {
+        let gap = usize::from(!first.is_empty());
+        if first.chars().count() + gap + word.chars().count() > room {
+            break;
+        }
+        if gap == 1 {
+            first.push(' ');
+        }
+        first.push_str(word);
+        words.next();
+    }
+    if first.is_empty() {
+        // the first word alone is too long: cut it across both lines
+        let all: Vec<char> = text.chars().collect();
+        let rest: String = all[room.min(all.len())..].iter().collect();
+        return (cut(text), cut(&rest));
+    }
+    let rest = words.collect::<Vec<_>>().join(" ");
+    (first, cut(&rest))
+}
+
+/// Three by five pixel glyphs, one row per entry, high bit on the left.
+fn glyph(ch: char) -> [u8; 5] {
+    match ch {
+        '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b001, 0b001, 0b001],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        '-' => [0b000, 0b000, 0b111, 0b000, 0b000],
+        '°' => [0b111, 0b101, 0b111, 0b000, 0b000],
+        _ => [0; 5],
+    }
+}
+
+/// Width in pixels of `text` drawn with `draw_number`.
+pub fn number_width(text: &str, scale: usize) -> usize {
+    let n = text.chars().count();
+    if n == 0 {
+        return 0;
+    }
+    (n * 3 + (n - 1)) * scale
+}
+
+/// Draw digits, a minus sign and a degree sign as blocky pixels.
+pub fn draw_number(c: &mut Canvas, text: &str, x: usize, y: usize, scale: usize, ink: Rgb) {
+    for (i, ch) in text.chars().enumerate() {
+        let gx = x + i * 4 * scale;
+        for (row, bits) in glyph(ch).iter().enumerate() {
+            for col in 0..3 {
+                if bits & (0b100 >> col) == 0 {
+                    continue;
+                }
+                for sy in 0..scale {
+                    for sx in 0..scale {
+                        let px = gx + col * scale + sx;
+                        let py = y + row * scale + sy;
+                        c.blend(px as i32, py as i32, ink, 1.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Fill every pixel in the box that `inside` accepts, with soft edges
+/// from four samples per pixel.
+fn fill(
+    c: &mut Canvas,
+    (x0, y0, x1, y1): (f32, f32, f32, f32),
+    colour: Rgb,
+    alpha: f32,
+    inside: impl Fn(f32, f32) -> bool,
+) {
+    if c.w == 0 || c.h == 0 {
+        return;
+    }
+    let (sx, sy) = (c.sx as f32, c.sy as f32);
+    let lo_x = (x0 * sx).floor().max(0.0) as usize;
+    let lo_y = (y0 * sy).floor().max(0.0) as usize;
+    let hi_x = ((x1 * sx).ceil().max(0.0) as usize).min(c.w * c.sx - 1);
+    let hi_y = ((y1 * sy).ceil().max(0.0) as usize).min(c.h * c.sy - 1);
+    let row = c.w * c.sx;
+    for py in lo_y..=hi_y {
+        for px in lo_x..=hi_x {
+            let mut hits = 0;
+            for (ox, oy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                if inside((px as f32 + ox) / sx, (py as f32 + oy) / sy) {
+                    hits += 1;
+                }
+            }
+            if hits > 0 {
+                let i = py * row + px;
+                c.px[i] = mix(c.px[i], colour, alpha * hits as f32 / 4.0);
+            }
+        }
+    }
+}
+
+fn in_disc(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> bool {
+    (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+}
+
+fn disc(c: &mut Canvas, cx: f32, cy: f32, r: f32, colour: Rgb, alpha: f32) {
+    fill(
+        c,
+        (cx - r, cy - r, cx + r, cy + r),
+        colour,
+        alpha,
+        |x, y| in_disc(x, y, cx, cy, r),
+    );
+}
+
+/// A line with round ends, `thick` pixels across.
+fn stroke(c: &mut Canvas, a: (f32, f32), b: (f32, f32), thick: f32, colour: Rgb, alpha: f32) {
+    let r = (thick / 2.0).max(0.35);
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let bounds = (
+        a.0.min(b.0) - r,
+        a.1.min(b.1) - r,
+        a.0.max(b.0) + r,
+        a.1.max(b.1) + r,
+    );
+    fill(c, bounds, colour, alpha, |x, y| {
+        let t = if len2 == 0.0 {
+            0.0
+        } else {
+            (((x - a.0) * dx + (y - a.1) * dy) / len2).clamp(0.0, 1.0)
+        };
+        in_disc(x, y, a.0 + dx * t, a.1 + dy * t, r)
+    });
+}
+
+fn sun(c: &mut Canvas, cx: f32, cy: f32, r: f32) {
+    let gold = (255, 205, 64);
+    for k in 0..8 {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        let (s, co) = a.sin_cos();
+        stroke(
+            c,
+            (cx + co * r * 1.5, cy + s * r * 1.5),
+            (cx + co * r * 2.0, cy + s * r * 2.0),
+            r * 0.3,
+            gold,
+            0.9,
+        );
+    }
+    disc(c, cx, cy, r, gold, 1.0);
+    disc(
+        c,
+        cx - r * 0.25,
+        cy - r * 0.25,
+        r * 0.5,
+        (255, 236, 150),
+        0.6,
+    );
+}
+
+fn moon(c: &mut Canvas, cx: f32, cy: f32, r: f32) {
+    fill(
+        c,
+        (cx - r, cy - r, cx + r, cy + r),
+        (236, 236, 214),
+        1.0,
+        |x, y| in_disc(x, y, cx, cy, r) && !in_disc(x, y, cx + r * 0.55, cy - r * 0.3, r * 0.8),
+    );
+}
+
+/// A cloud `w` pixels wide centred near (`cx`, `cy`).
+fn cloud(c: &mut Canvas, cx: f32, cy: f32, w: f32, colour: Rgb) {
+    let shape = |x: f32, y: f32| {
+        in_disc(x, y, cx - 0.26 * w, cy + 0.02 * w, 0.17 * w)
+            || in_disc(x, y, cx - 0.02 * w, cy - 0.10 * w, 0.24 * w)
+            || in_disc(x, y, cx + 0.24 * w, cy, 0.19 * w)
+            || in_disc(x, y, cx - 0.30 * w, cy + 0.08 * w, 0.11 * w)
+            || in_disc(x, y, cx + 0.30 * w, cy + 0.08 * w, 0.11 * w)
+            || (x >= cx - 0.30 * w && x <= cx + 0.30 * w && y >= cy && y <= cy + 0.19 * w)
+    };
+    let bounds = (cx - 0.5 * w, cy - 0.4 * w, cx + 0.5 * w, cy + 0.3 * w);
+    let shade = mix(colour, (0, 0, 0), 0.25);
+    fill(c, bounds, shade, 1.0, |x, y| shape(x, y - 0.04 * w));
+    fill(c, bounds, colour, 1.0, shape);
+}
+
+fn dim(colour: Rgb, night: bool) -> Rgb {
+    if night {
+        mix(colour, (0, 0, 0), 0.3)
+    } else {
+        colour
+    }
+}
+
+/// Draw the icon for `kind` in a box 1.4 `size` wide and `size` tall
+/// whose top-left corner is at (`ox`, `oy`).
+pub fn draw_icon(c: &mut Canvas, kind: Kind, night: bool, ox: f32, oy: f32, size: f32) {
+    let s = size;
+    let at = |ux: f32, uy: f32| (ox + ux * s, oy + uy * s);
+    let light = |c: &mut Canvas, ux: f32, uy: f32, r: f32| {
+        let (x, y) = at(ux, uy);
+        if night {
+            moon(c, x, y, r * s * 1.3);
+        } else {
+            sun(c, x, y, r * s);
+        }
+    };
+    match kind {
+        Kind::Sun => light(c, 0.7, 0.5, 0.22),
+        Kind::PartCloud => {
+            light(c, 0.46, 0.36, 0.16);
+            let (x, y) = at(0.8, 0.6);
+            cloud(c, x, y, 0.85 * s, dim((245, 246, 250), night));
+        }
+        Kind::Cloud => {
+            let (x, y) = at(0.5, 0.4);
+            cloud(c, x, y, 0.7 * s, dim((176, 182, 192), night));
+            let (x, y) = at(0.8, 0.6);
+            cloud(c, x, y, 0.9 * s, dim((232, 235, 240), night));
+        }
+        Kind::Fog => {
+            let mist = dim((222, 226, 230), night);
+            for (i, uy) in [0.24, 0.42, 0.6, 0.78].into_iter().enumerate() {
+                let shift = if i % 2 == 0 { 0.0 } else { 0.15 };
+                stroke(
+                    c,
+                    at(0.15 + shift, uy),
+                    at(1.1 + shift, uy),
+                    0.09 * s,
+                    mist,
+                    0.8,
+                );
+            }
+        }
+        Kind::Rain => {
+            let (x, y) = at(0.7, 0.36);
+            cloud(c, x, y, s, dim((150, 158, 170), night));
+            for i in 0..4 {
+                let ux = 0.44 + i as f32 * 0.19;
+                stroke(
+                    c,
+                    at(ux, 0.66),
+                    at(ux - 0.07, 0.92),
+                    0.06 * s,
+                    (110, 175, 255),
+                    1.0,
+                );
+            }
+        }
+        Kind::Snow => {
+            let (x, y) = at(0.7, 0.36);
+            cloud(c, x, y, s, dim((180, 188, 202), night));
+            for (ux, uy) in [(0.4, 0.7), (0.6, 0.88), (0.8, 0.72), (1.0, 0.88)] {
+                let (x, y) = at(ux, uy);
+                disc(c, x, y, (0.055 * s).max(0.6), (255, 255, 255), 1.0);
+            }
+        }
+        Kind::Thunder => {
+            let (x, y) = at(0.7, 0.34);
+            cloud(c, x, y, s, dim((96, 100, 116), night));
+            let bolt = (255, 222, 70);
+            let thick = 0.07 * s;
+            stroke(c, at(0.76, 0.56), at(0.6, 0.76), thick, bolt, 1.0);
+            stroke(c, at(0.6, 0.76), at(0.76, 0.76), thick, bolt, 1.0);
+            stroke(c, at(0.76, 0.76), at(0.6, 0.98), thick, bolt, 1.0);
+        }
+    }
+}
+
+/// An arrow centred on (`cx`, `cy`), `r` long each way, pointing
+/// `toward` degrees clockwise from straight up.
+pub fn draw_arrow(c: &mut Canvas, cx: f32, cy: f32, r: f32, toward: f32, colour: Rgb) {
+    let a = toward.to_radians();
+    let (dx, dy) = (a.sin(), -a.cos());
+    let (px, py) = (-dy, dx);
+    let at = |along: f32, across: f32| {
+        (
+            cx + r * (along * dx + across * px),
+            cy + r * (along * dy + across * py),
+        )
+    };
+    stroke(c, at(-1.0, 0.0), at(0.3, 0.0), r * 0.24, colour, 1.0);
+    let (tip, left, right) = (at(1.0, 0.0), at(0.1, -0.62), at(0.1, 0.62));
+    let side = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+        (p.0 - b.0) * (a.1 - b.1) - (a.0 - b.0) * (p.1 - b.1)
+    };
+    let xs = [tip.0, left.0, right.0];
+    let ys = [tip.1, left.1, right.1];
+    let bounds = (
+        xs.iter().cloned().fold(f32::MAX, f32::min),
+        ys.iter().cloned().fold(f32::MAX, f32::min),
+        xs.iter().cloned().fold(f32::MIN, f32::max),
+        ys.iter().cloned().fold(f32::MIN, f32::max),
+    );
+    fill(c, bounds, colour, 1.0, |x, y| {
+        let p = (x, y);
+        let (d1, d2, d3) = (
+            side(p, tip, left),
+            side(p, left, right),
+            side(p, right, tip),
+        );
+        let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+        let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+        !(neg && pos)
+    });
+}
+
+/// How far through the daylight `now` is, 0 at sunrise and 1 at sunset.
+/// None at night. All three are minutes after midnight.
+pub fn day_fraction(now: u32, sunrise: u32, sunset: u32) -> Option<f32> {
+    if sunset <= sunrise || now < sunrise || now > sunset {
+        return None;
+    }
+    Some((now - sunrise) as f32 / (sunset - sunrise) as f32)
+}
+
+/// The sun's path as a dotted arc over a horizon line, filling the
+/// canvas, with the sun on it `frac` of the way across. None leaves the
+/// arc empty, for night.
+pub fn draw_sun_arc(c: &mut Canvas, frac: Option<f32>) {
+    if c.w < 6 || c.h < 6 {
+        return;
+    }
+    let (w, h) = (c.w as f32, c.h as f32);
+    let base = h - 2.5;
+    let (cx, rx, ry) = (w / 2.0, w / 2.0 - 2.5, base - 2.5);
+    let on_arc = |f: f32| {
+        let a = f * std::f32::consts::PI;
+        (cx - rx * a.cos(), base - ry * a.sin())
+    };
+    let dim = (112, 124, 156);
+    stroke(c, (0.5, base + 1.0), (w - 0.5, base + 1.0), 0.6, dim, 0.8);
+    let dots = (rx * 1.6) as usize;
+    for i in 0..=dots {
+        let (x, y) = on_arc(i as f32 / dots as f32);
+        disc(c, x, y, 0.45, dim, 0.9);
+    }
+    if let Some(f) = frac {
+        let (x, y) = on_arc(f.clamp(0.0, 1.0));
+        disc(c, x, y, 2.6, (255, 190, 60), 0.35);
+        disc(c, x, y, 1.8, (255, 214, 90), 1.0);
+    }
+}
+
+/// Rain or snow coming down across the sky.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fall {
+    pub snow: bool,
+    /// Pixels sideways per pixel fallen. Positive leans to the right.
+    pub slant: f32,
+    /// About 0.5 for a drizzle, 1.0 for steady, 1.6 for a downpour.
+    pub heavy: f32,
+}
+
+/// How far the wind pushes falling drops sideways. `dir` is the compass
+/// point the wind comes from, so a west wind leans drops to the right.
+pub fn slant(mph: u32, dir: &str) -> f32 {
+    let lean = (mph as f32 / 20.0).min(1.5);
+    if dir.contains('E') {
+        -lean
+    } else {
+        // north and south winds have no side to take, so they share one
+        lean
+    }
+}
+
+/// What falls from the sky for this weather, if anything.
+pub fn fall_for(kind: Kind, code: u32, wind_mph: u32, wind_dir: &str) -> Option<Fall> {
+    let snow = match kind {
+        Kind::Rain | Kind::Thunder => false,
+        Kind::Snow => true,
+        _ => return None,
+    };
+    Some(Fall {
+        snow,
+        slant: slant(wind_mph, wind_dir),
+        heavy: crate::weather::heaviness(code),
+    })
+}
+
+fn scramble(n: u32) -> u32 {
+    let mut x = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x
+}
+
+/// A steady number from 0 to 1 for drop `i`, a different one per `salt`.
+fn unit(i: u32, salt: u32) -> f32 {
+    (scramble(i ^ salt.wrapping_mul(0x51ED_270B)) % 10_000) as f32 / 10_000.0
+}
+
+/// Draw the drops or flakes as they are `t` seconds in. The same `t`
+/// always gives the same picture.
+pub fn draw_fall(c: &mut Canvas, fall: &Fall, t: f32) {
+    if c.w == 0 || c.h == 0 {
+        return;
+    }
+    let (w, h) = (c.w as f32, c.h as f32);
+    let per = if fall.snow { 26.0 } else { 34.0 };
+    let count = (w * h / per * fall.heavy).ceil() as u32;
+    for i in 0..count {
+        let (start, phase, pace) = (unit(i, 1) * w, unit(i, 2), unit(i, 3));
+        if fall.snow {
+            let speed = 3.5 + pace * 3.0;
+            let y = (phase * h + speed * t).rem_euclid(h);
+            let sway = (t * 1.1 + phase * 6.3).sin() * 1.3;
+            let x = (start + fall.slant * 2.5 * y + sway).rem_euclid(w);
+            dot(c, x, y, (255, 255, 255), 0.55 + pace * 0.35);
+        } else {
+            let len = 2.0 + fall.heavy;
+            let speed = (20.0 + pace * 12.0) * (0.8 + 0.25 * fall.heavy);
+            let span = h + len;
+            let y = (phase * span + speed * t).rem_euclid(span);
+            let x = (start + fall.slant * y).rem_euclid(w);
+            stroke(
+                c,
+                (x, y),
+                (x - fall.slant * len, y - len),
+                0.7,
+                (176, 210, 255),
+                0.3 + pace * 0.25,
+            );
+        }
+    }
+}
+
+/// Scatter a fixed pattern of stars over the upper two thirds.
+pub fn draw_stars(c: &mut Canvas) {
+    for y in 0..c.h * 2 / 3 {
+        for x in 0..c.w {
+            let hash = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663);
+            if hash.is_multiple_of(61) {
+                let alpha = 0.35 + (hash % 7) as f32 * 0.08;
+                dot(c, x as f32, y as f32, (255, 255, 255), alpha);
+            }
+        }
+    }
+}
+
+/// One speck, a star or a snowflake: a whole pixel on a plain canvas,
+/// a small round dot on a scaled one.
+fn dot(c: &mut Canvas, x: f32, y: f32, colour: Rgb, alpha: f32) {
+    if c.sx == 1 && c.sy == 1 {
+        c.blend(x as i32, y as i32, colour, alpha);
+    } else {
+        disc(c, x.floor() + 0.5, y.floor() + 0.5, 0.42, colour, alpha);
+    }
+}
+
+impl Canvas {
+    pub fn new(w: usize, h: usize, fill: Rgb) -> Self {
+        Self::scaled(w, h, (1, 1), fill)
+    }
+
+    /// A canvas `w` by `h` logical pixels with `scale` real dots across
+    /// and down for each.
+    pub fn scaled(w: usize, h: usize, scale: (usize, usize), fill: Rgb) -> Self {
+        let (sx, sy) = (scale.0.max(1), scale.1.max(1));
+        Self {
+            w,
+            h,
+            sx,
+            sy,
+            px: vec![fill; w * sx * h * sy],
+        }
+    }
+
+    /// A canvas filled with a top-to-bottom blend.
+    pub fn gradient(w: usize, h: usize, top: Rgb, bottom: Rgb) -> Self {
+        Self::gradient_scaled(w, h, (1, 1), top, bottom)
+    }
+
+    /// A scaled canvas filled with a top-to-bottom blend, one shade for
+    /// each row of real dots.
+    pub fn gradient_scaled(
+        w: usize,
+        h: usize,
+        scale: (usize, usize),
+        top: Rgb,
+        bottom: Rgb,
+    ) -> Self {
+        let mut c = Self::scaled(w, h, scale, top);
+        let (row, rows) = (c.w * c.sx, c.h * c.sy);
+        for y in 0..rows {
+            let t = if rows > 1 {
+                y as f32 / (rows - 1) as f32
+            } else {
+                0.0
+            };
+            let colour = mix(top, bottom, t);
+            c.px[y * row..(y + 1) * row].fill(colour);
+        }
+        c
+    }
+
+    pub fn width(&self) -> usize {
+        self.w
+    }
+
+    pub fn height(&self) -> usize {
+        self.h
+    }
+
+    /// Real dots for each logical pixel, across and down.
+    pub fn scale(&self) -> (usize, usize) {
+        (self.sx, self.sy)
+    }
+
+    /// The colour at the middle of a logical pixel.
+    pub fn get(&self, x: usize, y: usize) -> Option<Rgb> {
+        if x < self.w && y < self.h {
+            let (px, py) = (x * self.sx + self.sx / 2, y * self.sy + self.sy / 2);
+            Some(self.px[py * self.w * self.sx + px])
+        } else {
+            None
+        }
+    }
+
+    /// Mix `colour` into one logical pixel. Pixels off the canvas are
+    /// ignored.
+    pub fn blend(&mut self, x: i32, y: i32, colour: Rgb, alpha: f32) {
+        if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {
+            return;
+        }
+        let row = self.w * self.sx;
+        for py in y as usize * self.sy..(y as usize + 1) * self.sy {
+            for px in x as usize * self.sx..(x as usize + 1) * self.sx {
+                let i = py * row + px;
+                self.px[i] = mix(self.px[i], colour, alpha);
+            }
+        }
+    }
+
+    /// The average colour of the two pixels behind one terminal cell,
+    /// for text drawn over the canvas.
+    pub fn cell_colour(&self, col: usize, row: usize) -> Rgb {
+        if self.w == 0 || self.h == 0 {
+            return (0, 0, 0);
+        }
+        let x = col.min(self.w - 1);
+        let at = |y: usize| self.get(x, y.min(self.h - 1)).unwrap_or((0, 0, 0));
+        mix(at(row * 2), at(row * 2 + 1), 0.5)
+    }
+
+    /// A number that changes when the picture does.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (self.w, self.h, self.sx, self.sy).hash(&mut hasher);
+        self.px.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// The real dots as RGBA bytes: width, height, then four bytes a dot.
+    pub fn to_rgba(&self) -> (u32, u32, Vec<u8>) {
+        let mut bytes = Vec::with_capacity(self.px.len() * 4);
+        for &(r, g, b) in &self.px {
+            bytes.extend_from_slice(&[r, g, b, 255]);
+        }
+        ((self.w * self.sx) as u32, (self.h * self.sy) as u32, bytes)
+    }
+
+    /// Draw the canvas with half blocks, its top-left cell at (`x`, `y`)
+    /// inside `area`. Cells outside `area` are skipped.
+    pub fn paint(&self, buf: &mut Buffer, area: Rect, x: u16, y: u16) {
+        let rows = self.h.div_ceil(2);
+        for row in 0..rows {
+            let ay = y as usize + row;
+            if ay >= area.height as usize {
+                break;
+            }
+            for col in 0..self.w {
+                let ax = x as usize + col;
+                if ax >= area.width as usize {
+                    break;
+                }
+                let top = self.get(col, row * 2).unwrap_or((0, 0, 0));
+                let bottom = self.get(col, row * 2 + 1).unwrap_or(top);
+                half_block_cell(
+                    buf,
+                    area.x + ax as u16,
+                    area.y + ay as u16,
+                    Color::Rgb(top.0, top.1, top.2),
+                    Color::Rgb(bottom.0, bottom.1, bottom.2),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn differing(a: &Canvas, b: &Canvas) -> usize {
+        a.px.iter().zip(&b.px).filter(|(x, y)| x != y).count()
+    }
+
+    fn rain(heavy: f32, slant: f32) -> Fall {
+        Fall {
+            snow: false,
+            slant,
+            heavy,
+        }
+    }
+
+    #[test]
+    fn only_wet_weather_falls() {
+        for kind in [Kind::Sun, Kind::PartCloud, Kind::Cloud, Kind::Fog] {
+            assert!(fall_for(kind, 113, 10, "W").is_none(), "{kind:?}");
+        }
+        assert!(!fall_for(Kind::Rain, 308, 10, "W").unwrap().snow);
+        assert!(!fall_for(Kind::Thunder, 389, 10, "W").unwrap().snow);
+        assert!(fall_for(Kind::Snow, 338, 10, "W").unwrap().snow);
+    }
+
+    #[test]
+    fn wind_leans_the_rain_the_way_it_blows() {
+        assert_eq!(slant(0, "W"), 0.0);
+        // a west wind blows toward the east, the right of the screen
+        assert!(slant(20, "W") > 0.0);
+        assert!(slant(20, "ENE") < 0.0);
+        assert!(slant(30, "WSW") > slant(10, "WSW"));
+        // no east or west in it: still lean, to the right
+        assert!(slant(19, "S") > 0.0);
+        assert!(slant(200, "W") <= 1.5);
+    }
+
+    #[test]
+    fn falling_rain_moves_and_repeats_exactly() {
+        let blank = Canvas::new(80, 16, (10, 20, 30));
+        let draw = |t: f32| {
+            let mut c = Canvas::new(80, 16, (10, 20, 30));
+            draw_fall(&mut c, &rain(1.0, 0.5), t);
+            c
+        };
+        assert!(differing(&blank, &draw(0.0)) > 0);
+        assert_eq!(differing(&draw(1.25), &draw(1.25)), 0);
+        assert!(differing(&draw(0.0), &draw(0.1)) > 0);
+    }
+
+    #[test]
+    fn heavier_rain_covers_more_of_the_sky() {
+        let blank = Canvas::new(80, 16, (10, 20, 30));
+        let wet = |heavy: f32| {
+            let mut c = Canvas::new(80, 16, (10, 20, 30));
+            draw_fall(&mut c, &rain(heavy, 0.0), 0.4);
+            differing(&blank, &c)
+        };
+        assert!(wet(1.6) > wet(0.5), "{} vs {}", wet(1.6), wet(0.5));
+    }
+
+    #[test]
+    fn snow_falls_slower_than_rain() {
+        let moved = |snow: bool| {
+            let fall = Fall {
+                snow,
+                slant: 0.0,
+                heavy: 1.0,
+            };
+            let mut a = Canvas::new(80, 16, (10, 20, 30));
+            let mut b = Canvas::new(80, 16, (10, 20, 30));
+            draw_fall(&mut a, &fall, 0.0);
+            draw_fall(&mut b, &fall, 0.04);
+            differing(&a, &b)
+        };
+        assert!(
+            moved(true) < moved(false),
+            "{} vs {}",
+            moved(true),
+            moved(false)
+        );
+    }
+
+    #[test]
+    fn falling_on_an_empty_canvas_does_not_panic() {
+        let mut c = Canvas::new(0, 0, (0, 0, 0));
+        draw_fall(&mut c, &rain(1.0, 1.5), 3.0);
+    }
+
+    #[test]
+    fn long_words_wrap_onto_a_second_line() {
+        assert_eq!(wrap2("Sunny", 11), ("Sunny".into(), String::new()));
+        assert_eq!(
+            wrap2("Moderate rain", 11),
+            ("Moderate".into(), "rain".into())
+        );
+        assert_eq!(
+            wrap2("Patchy light rain with thunder", 12),
+            ("Patchy light".into(), "rain with th".into())
+        );
+        // one word too long for the line is cut, not dropped
+        assert_eq!(
+            wrap2("Thunderstorms", 6),
+            ("Thunde".into(), "rstorm".into())
+        );
+        assert_eq!(wrap2("anything", 0), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn a_scaled_canvas_keeps_its_logical_size_and_holds_more_dots() {
+        let c = Canvas::scaled(10, 6, (12, 11), (1, 2, 3));
+        assert_eq!((c.width(), c.height()), (10, 6));
+        let (w, h, bytes) = c.to_rgba();
+        assert_eq!((w, h), (120, 66));
+        assert_eq!(bytes.len(), 120 * 66 * 4);
+        assert_eq!(&bytes[..4], &[1, 2, 3, 255]);
+        assert_eq!(c.get(9, 5), Some((1, 2, 3)));
+        assert_eq!(c.get(10, 0), None);
+    }
+
+    #[test]
+    fn shapes_are_the_same_size_at_any_scale_and_smoother() {
+        let covered = |scale: usize| {
+            let mut c = Canvas::scaled(20, 20, (scale, scale), (0, 0, 0));
+            disc(&mut c, 10.0, 10.0, 6.0, (255, 255, 255), 1.0);
+            let lit = c.px.iter().filter(|p| p.0 > 127).count();
+            let shades: std::collections::HashSet<u8> = c.px.iter().map(|p| p.0).collect();
+            (lit as f32 / (scale * scale) as f32, shades.len())
+        };
+        let (coarse, _) = covered(1);
+        let (fine, _) = covered(8);
+        // both near the true area of the disc, pi r squared
+        let area = std::f32::consts::PI * 36.0;
+        assert!((coarse - area).abs() < 8.0, "{coarse}");
+        assert!((fine - area).abs() < 3.0, "{fine}");
+        // the centre of the disc is solid either way
+        let mut c = Canvas::scaled(20, 20, (8, 8), (0, 0, 0));
+        disc(&mut c, 10.0, 10.0, 6.0, (255, 255, 255), 1.0);
+        assert_eq!(c.get(10, 10), Some((255, 255, 255)));
+        assert_eq!(c.get(1, 1), Some((0, 0, 0)));
+    }
+
+    #[test]
+    fn a_blended_dot_fills_its_whole_logical_pixel() {
+        let mut c = Canvas::scaled(4, 4, (3, 5), (0, 0, 0));
+        c.blend(1, 2, (255, 0, 0), 1.0);
+        assert_eq!(c.px.iter().filter(|p| p.0 == 255).count(), 15);
+        assert_eq!(c.get(1, 2), Some((255, 0, 0)));
+    }
+
+    #[test]
+    fn a_scaled_gradient_is_smooth_between_logical_rows() {
+        let c = Canvas::gradient_scaled(2, 4, (1, 10), (0, 0, 0), (200, 200, 200));
+        let column: Vec<u8> = (0..40).map(|y| c.px[y * 2].0).collect();
+        assert!(column.windows(2).all(|w| w[0] <= w[1]), "{column:?}");
+        let distinct: std::collections::HashSet<u8> = column.iter().copied().collect();
+        assert!(distinct.len() > 20, "{}", distinct.len());
+    }
+
+    #[test]
+    fn the_same_rain_falls_at_any_scale() {
+        let wet = |scale: usize| {
+            let mut c = Canvas::scaled(80, 16, (scale, scale), (10, 20, 30));
+            draw_fall(&mut c, &rain(1.0, 0.5), 0.4);
+            let n = c.px.iter().filter(|&&p| p != (10, 20, 30)).count();
+            n as f32 / (scale * scale) as f32
+        };
+        let (coarse, fine) = (wet(1), wet(6));
+        assert!(
+            fine > coarse * 0.4 && fine < coarse * 1.6,
+            "{coarse} vs {fine}"
+        );
+    }
+
+    #[test]
+    fn a_scaled_canvas_still_paints_as_half_blocks() {
+        let mut c = Canvas::scaled(3, 4, (4, 4), (9, 9, 9));
+        c.blend(0, 0, (255, 0, 0), 1.0);
+        let area = Rect::new(0, 0, 3, 2);
+        let mut buf = Buffer::empty(area);
+        c.paint(&mut buf, area, 0, 0);
+        assert_eq!(buf[(0, 0)].fg, Color::Rgb(255, 0, 0));
+        assert_eq!(buf[(0, 0)].bg, Color::Rgb(9, 9, 9));
+    }
+
+    /// Where the lit pixels sit, on average.
+    fn centre_of(c: &Canvas, sky: Rgb) -> (f32, f32) {
+        let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0);
+        for y in 0..c.height() {
+            for x in 0..c.width() {
+                if c.get(x, y) != Some(sky) {
+                    sx += x as f32;
+                    sy += y as f32;
+                    n += 1.0;
+                }
+            }
+        }
+        (sx / n, sy / n)
+    }
+
+    #[test]
+    fn the_arrow_points_where_it_is_told() {
+        let sky = (0, 0, 0);
+        let tip_side = |toward: f32| {
+            let mut c = Canvas::new(24, 24, sky);
+            draw_arrow(&mut c, 12.0, 12.0, 10.0, toward, (255, 255, 255));
+            // the head is the heavy end, so the lit pixels lean that way
+            let (x, y) = centre_of(&c, sky);
+            (x - 11.5, y - 11.5)
+        };
+        let (x, y) = tip_side(0.0);
+        assert!(y < -0.5 && x.abs() < 0.5, "north: {x}, {y}");
+        let (x, y) = tip_side(90.0);
+        assert!(x > 0.5 && y.abs() < 0.5, "east: {x}, {y}");
+        let (x, y) = tip_side(180.0);
+        assert!(y > 0.5 && x.abs() < 0.5, "south: {x}, {y}");
+        let (x, y) = tip_side(225.0);
+        assert!(x < -0.3 && y > 0.3, "south-west: {x}, {y}");
+    }
+
+    #[test]
+    fn the_day_is_measured_from_sunrise_to_sunset() {
+        assert_eq!(day_fraction(6 * 60, 6 * 60, 18 * 60), Some(0.0));
+        assert_eq!(day_fraction(12 * 60, 6 * 60, 18 * 60), Some(0.5));
+        assert_eq!(day_fraction(18 * 60, 6 * 60, 18 * 60), Some(1.0));
+        assert_eq!(day_fraction(5 * 60, 6 * 60, 18 * 60), None);
+        assert_eq!(day_fraction(23 * 60, 6 * 60, 18 * 60), None);
+        assert_eq!(day_fraction(600, 700, 700), None);
+    }
+
+    #[test]
+    fn the_sun_rides_its_arc_from_left_to_right() {
+        let sky = (0, 0, 0);
+        let brightest_x = |frac: Option<f32>| {
+            let mut c = Canvas::new(40, 16, sky);
+            draw_sun_arc(&mut c, frac);
+            let mut best = (0, 0u32);
+            for x in 0..40 {
+                let lit: u32 = (0..16)
+                    .map(|y| c.get(x, y).map(|p| p.0 as u32 + p.1 as u32).unwrap_or(0))
+                    .sum();
+                if lit > best.1 {
+                    best = (x, lit);
+                }
+            }
+            best.0
+        };
+        assert!(brightest_x(Some(0.1)) < 14, "{}", brightest_x(Some(0.1)));
+        let noon = brightest_x(Some(0.5));
+        assert!((17..=22).contains(&noon), "{noon}");
+        assert!(brightest_x(Some(0.9)) > 26, "{}", brightest_x(Some(0.9)));
+        // at night the arc is still drawn
+        let mut c = Canvas::new(40, 16, sky);
+        draw_sun_arc(&mut c, None);
+        assert!((0..40).any(|x| (0..16).any(|y| c.get(x, y) != Some(sky))));
+    }
+
+    const ALL: [Kind; 7] = [
+        Kind::Sun,
+        Kind::PartCloud,
+        Kind::Cloud,
+        Kind::Fog,
+        Kind::Rain,
+        Kind::Snow,
+        Kind::Thunder,
+    ];
+
+    #[test]
+    fn clock_strings_become_minutes() {
+        assert_eq!(clock_minutes("07:36 AM"), Some(456));
+        assert_eq!(clock_minutes("12:05 AM"), Some(5));
+        assert_eq!(clock_minutes("12:30 PM"), Some(750));
+        assert_eq!(clock_minutes("04:20 PM"), Some(980));
+        assert_eq!(clock_minutes("soon"), None);
+    }
+
+    #[test]
+    fn the_phase_follows_the_sun() {
+        let (up, down) = (456, 980);
+        assert_eq!(phase(100, up, down), Phase::Night);
+        assert_eq!(phase(450, up, down), Phase::Dawn);
+        assert_eq!(phase(700, up, down), Phase::Day);
+        assert_eq!(phase(1000, up, down), Phase::Dusk);
+        assert_eq!(phase(1221, up, down), Phase::Night);
+    }
+
+    fn luma(c: Rgb) -> u32 {
+        (c.0 as u32 * 3 + c.1 as u32 * 6 + c.2 as u32) / 10
+    }
+
+    #[test]
+    fn night_sky_is_darker_than_day_sky() {
+        for kind in ALL {
+            let (dt, db) = sky(kind, Phase::Day);
+            let (nt, nb) = sky(kind, Phase::Night);
+            assert!(luma(nt) < luma(dt), "{kind:?} top");
+            assert!(luma(nb) < luma(db), "{kind:?} bottom");
+        }
+    }
+
+    #[test]
+    fn cold_is_blue_and_hot_is_red() {
+        let cold = temp_colour(15);
+        let hot = temp_colour(100);
+        assert!(cold.2 > cold.0);
+        assert!(hot.0 > hot.2);
+    }
+
+    #[test]
+    fn ink_contrasts_with_its_background() {
+        assert!(luma(ink_for((10, 10, 30))) > 200);
+        assert!(luma(ink_for((230, 235, 240))) < 60);
+    }
+
+    #[test]
+    fn the_curve_puts_the_high_at_the_top_and_the_low_at_the_bottom() {
+        let ys = curve(&[40, 50, 60, 50, 40], 50, 16);
+        assert_eq!(ys.len(), 50);
+        assert_eq!(*ys.iter().min().unwrap(), 0);
+        assert_eq!(*ys.iter().max().unwrap(), 15);
+        assert_eq!(ys[25], 0);
+        assert_eq!(ys[0], 15);
+        assert_eq!(ys[49], 15);
+    }
+
+    #[test]
+    fn a_flat_day_draws_a_level_line_in_the_middle() {
+        let ys = curve(&[50, 50, 50], 30, 16);
+        assert!(ys.iter().all(|&y| y == 8), "{ys:?}");
+    }
+
+    #[test]
+    fn the_curve_of_nothing_is_empty() {
+        assert!(curve(&[], 30, 16).is_empty());
+        assert!(curve(&[50], 0, 16).is_empty());
+        assert!(curve(&[50], 30, 0).is_empty());
+    }
+
+    #[test]
+    fn rain_bars_fill_in_eighths() {
+        assert_eq!(rain_eighths(0, 2), 0);
+        assert_eq!(rain_eighths(50, 2), 8);
+        assert_eq!(rain_eighths(100, 2), 16);
+        assert_eq!(rain_eighths(250, 2), 16);
+        assert_eq!(rain_eighths(1, 2), 1);
+    }
+
+    #[test]
+    fn slots_and_cards_share_out_the_width() {
+        assert_eq!(slot_w(100), 9);
+        assert_eq!(slot_w(60), 7);
+        assert_eq!(slot_w(10), 5);
+        assert_eq!(card_w(86), 26);
+        assert_eq!(card_w(300), 34);
+        assert_eq!(card_w(0), 0);
+    }
+
+    #[test]
+    fn a_gradient_runs_from_top_to_bottom() {
+        let c = Canvas::gradient(4, 10, (0, 0, 0), (200, 100, 50));
+        assert_eq!(c.get(0, 0), Some((0, 0, 0)));
+        assert_eq!(c.get(3, 9), Some((200, 100, 50)));
+        assert_eq!(c.get(4, 0), None);
+        assert_eq!(c.get(0, 10), None);
+    }
+
+    #[test]
+    fn blending_mixes_and_ignores_pixels_off_the_canvas() {
+        let mut c = Canvas::new(2, 2, (0, 0, 0));
+        c.blend(0, 0, (200, 100, 50), 0.5);
+        assert_eq!(c.get(0, 0), Some((100, 50, 25)));
+        c.blend(-1, 0, (255, 255, 255), 1.0);
+        c.blend(0, 9, (255, 255, 255), 1.0);
+        assert_eq!(c.get(1, 1), Some((0, 0, 0)));
+    }
+
+    fn changed(kind: Kind, night: bool) -> usize {
+        let sky = (1, 2, 3);
+        let mut c = Canvas::new(24, 16, sky);
+        draw_icon(&mut c, kind, night, 0.0, 0.0, 16.0);
+        (0..16)
+            .flat_map(|y| (0..24).map(move |x| (x, y)))
+            .filter(|&(x, y)| c.get(x, y) != Some(sky))
+            .count()
+    }
+
+    #[test]
+    fn every_icon_draws_something_by_day_and_by_night() {
+        for kind in ALL {
+            assert!(changed(kind, false) > 20, "{kind:?} day");
+            assert!(changed(kind, true) > 20, "{kind:?} night");
+        }
+    }
+
+    #[test]
+    fn the_moon_is_not_the_sun() {
+        let draw = |night| {
+            let mut c = Canvas::new(24, 16, (0, 0, 0));
+            draw_icon(&mut c, Kind::Sun, night, 0.0, 0.0, 16.0);
+            c.px.clone()
+        };
+        assert_ne!(draw(false), draw(true));
+    }
+
+    #[test]
+    fn icons_fit_canvases_of_any_size() {
+        for (w, h) in [(0, 0), (1, 1), (3, 40), (40, 3)] {
+            let mut c = Canvas::new(w, h, (0, 0, 0));
+            for kind in ALL {
+                draw_icon(&mut c, kind, false, -5.0, -5.0, 16.0);
+                draw_icon(&mut c, kind, true, 30.0, 30.0, 8.0);
+            }
+        }
+    }
+
+    #[test]
+    fn big_digits_have_a_known_width_and_draw_ink() {
+        // three columns per glyph, one column between glyphs
+        assert_eq!(number_width("53", 1), 7);
+        assert_eq!(number_width("53°", 2), 22);
+        assert_eq!(number_width("", 2), 0);
+        let mut c = Canvas::new(30, 12, (0, 0, 0));
+        draw_number(&mut c, "-18°", 1, 1, 2, (255, 255, 255));
+        let lit = c.px.iter().filter(|&&p| p == (255, 255, 255)).count();
+        assert!(lit > 40, "{lit}");
+        // off the edge is fine
+        draw_number(&mut c, "888", 25, 8, 2, (255, 255, 255));
+    }
+
+    #[test]
+    fn painting_clips_to_the_area() {
+        let c = Canvas::new(10, 8, (9, 9, 9));
+        let area = Rect::new(2, 2, 4, 2);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 6));
+        c.paint(&mut buf, area, 1, 1);
+        assert_eq!(buf[(3, 3)].symbol(), "▀");
+        assert_eq!(buf[(5, 3)].symbol(), "▀");
+        assert_eq!(buf[(6, 3)].symbol(), " ");
+        assert_eq!(buf[(3, 4)].symbol(), " ");
+        assert_eq!(buf[(2, 3)].symbol(), " ");
+        // an offset outside the area paints nothing and does not panic
+        c.paint(&mut buf, area, 9, 9);
+    }
+}
