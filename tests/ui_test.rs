@@ -51,6 +51,12 @@ async fn wait_for(app: &mut TestApp, want: &str) -> String {
     panic!("never saw {want:?} in:\n{}", screen_text(app));
 }
 
+/// A card's right edge anywhere below the place box, which has a
+/// frame of the same kind on rows 1 to 3.
+fn has_card_frames(text: &str) -> bool {
+    text.lines().skip(4).any(|line| line.contains('▕'))
+}
+
 fn has_braille(text: &str) -> bool {
     text.chars().any(|c| ('\u{2801}'..='\u{28FF}').contains(&c))
 }
@@ -82,7 +88,7 @@ async fn a_roomy_screen_shows_the_sky_the_curve_and_three_cards() {
     assert!(text.contains('▀'), "no sky in:\n{text}");
     assert!(has_braille(&text), "no curve in:\n{text}");
     assert_eq!(text.matches("° / ").count(), 3, "{text}");
-    assert!(text.contains('▕'), "no card border in:\n{text}");
+    assert!(has_card_frames(&text), "no card border in:\n{text}");
 }
 
 #[tokio::test]
@@ -112,7 +118,7 @@ async fn a_short_screen_keeps_the_numbers_and_drops_the_curve() {
         assert!(text.contains(want), "missing {want:?} in:\n{text}");
     }
     assert!(!has_braille(&text), "{text}");
-    assert!(!text.contains('▕'), "{text}");
+    assert!(!has_card_frames(&text), "{text}");
 }
 
 #[tokio::test]
@@ -122,7 +128,7 @@ async fn a_narrow_screen_types_the_temperature() {
     let text = screen_text(&app);
     assert!(text.contains("53°F  feels 48°F"), "{text}");
     assert!(text.contains("Mon 11/30"), "{text}");
-    assert!(!text.contains('▕'), "{text}");
+    assert!(!has_card_frames(&text), "{text}");
 }
 
 #[tokio::test]
@@ -333,7 +339,7 @@ async fn resizing_reflows_the_forecast() {
 
     app.resize(100, 24);
     let short = screen_text(&app);
-    assert!(!short.contains('▕'), "{short}");
+    assert!(!has_card_frames(&short), "{short}");
     assert!(!has_braille(&short), "{short}");
     assert!(short.contains("Mon 11/30"), "{short}");
 
@@ -341,11 +347,11 @@ async fn resizing_reflows_the_forecast() {
     let narrow = screen_text(&app);
     assert!(narrow.contains("53°F  feels 48°F"), "{narrow}");
     assert!(has_braille(&narrow), "{narrow}");
-    assert!(!narrow.contains('▕'), "{narrow}");
+    assert!(!has_card_frames(&narrow), "{narrow}");
 
     app.resize(100, 34);
     let back = screen_text(&app);
-    assert!(back.contains('▕') && has_braille(&back), "{back}");
+    assert!(has_card_frames(&back) && has_braille(&back), "{back}");
     assert_eq!(back.matches("° / ").count(), 3, "{back}");
 }
 
@@ -552,7 +558,10 @@ async fn a_middling_window_gets_the_dashboard_without_day_cards() {
     }
     // only the two days in the column are left
     assert_eq!(text.matches("° / ").count(), 2, "{text}");
-    assert!(!text.contains('▕') || !text.contains("Mon 11/30"), "{text}");
+    assert!(
+        !has_card_frames(&text) || !text.contains("Mon 11/30"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -649,4 +658,19 @@ async fn a_wide_dashboard_has_room_for_long_descriptions_in_the_days_ahead() {
     report.days[2].hours[0].desc = "Slight Chance Light Rain".into();
     let text = screen_text(&app_with(140, 44, Status::Ready(report)));
     assert!(text.contains("Slight Chance Light Rain"), "{text}");
+}
+
+#[tokio::test]
+async fn the_place_box_is_drawn_like_the_cards() {
+    use ratatui::style::Color;
+    let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
+    let text = screen_text(&app);
+    let rows: Vec<&str> = text.lines().collect();
+    // rows 1 to 3 are the box: a thin eighth-block frame, not the heavy
+    // half-block bars
+    assert!(rows[1].contains('▁'), "{:?}", rows[1]);
+    assert!(!rows[1].contains('▀') && !rows[3].contains('▄'), "{text}");
+    assert!(rows[1].contains("Place"), "{:?}", rows[1]);
+    // the same inside colour as a card
+    assert_eq!(app.buffer()[(50, 2)].bg, Color::Rgb(28, 32, 44));
 }

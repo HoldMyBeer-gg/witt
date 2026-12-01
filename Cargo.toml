@@ -3,6 +3,7 @@ name = "weather-tui"
 version = "0.1.0"
 edition = "2021"
 description = "A terminal weather screen built on textual-rs"
+license = "MIT"
 
 [dependencies]
 textual-rs = { version = "0.6.2", features = ["images"] }
