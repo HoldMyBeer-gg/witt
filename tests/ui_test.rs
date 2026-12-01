@@ -554,32 +554,64 @@ fn is_picture(app: &TestApp, x: u16, y: u16) -> bool {
     app.buffer()[(x, y)].symbol().contains(PICTURE)
 }
 
+/// Column where `needle` starts on row `y`, counted in cells.
+fn column_of(app: &TestApp, y: u16, needle: &str) -> Option<u16> {
+    let buf = app.buffer();
+    let row: Vec<String> = (0..buf.area.width)
+        .map(|x| buf[(x, y)].symbol().to_string())
+        .collect();
+    let want: Vec<String> = needle.chars().map(|c| c.to_string()).collect();
+    (0..row.len().saturating_sub(want.len()))
+        .find(|&x| row[x..x + want.len()] == want[..])
+        .map(|x| x as u16)
+}
+
 #[tokio::test]
-async fn true_pixels_put_the_readings_beside_the_sky_not_on_it() {
+async fn on_kitty_the_readings_sit_on_the_pixel_sky() {
     local(async {
         let app = pixel_app(100, 34, weather::parse(SEATTLE).unwrap());
-        let text = screen_text(&app);
-        for want in [
-            "Seattle, Washington",
-            "Overcast",
-            "feels 48°F",
-            "Wind S 19 mph",
-        ] {
-            assert!(text.contains(want), "missing {want:?} in:\n{text}");
-        }
-        // rows 4 to 11 are the sky banner
-        let mut picture_cells = 0;
+        // rows 4 to 11 are the sky banner: a picture from edge to edge
         for y in 4..12 {
             assert!(is_picture(&app, 0, y), "no picture at the start of row {y}");
-            // one unbroken run from the left edge: text cutting into a
-            // picture row blanks everything to its right
-            let run = (0..100).take_while(|&x| is_picture(&app, x, y)).count();
-            let total = (0..100).filter(|&x| is_picture(&app, x, y)).count();
-            assert_eq!(run, total, "picture row {y} is broken up");
-            assert!(run >= 50, "picture row {y} is only {run} cells");
-            picture_cells += run;
+            assert!(is_picture(&app, 99, y), "no picture at the end of row {y}");
         }
-        assert!(picture_cells > 400);
+        // the place name is written over it, not pushed off to a strip
+        let (y, x) = (4..12)
+            .find_map(|y| column_of(&app, y, "Seattle, Washington").map(|x| (y, x)))
+            .expect("no place name on the sky");
+        assert!(x < 60, "the place name is at column {x}, off to the side");
+        let end = x + "Seattle, Washington".chars().count() as u16;
+        // and the picture picks up again straight after it, saying where
+        // it is: placeholder, row mark, column mark, picture mark
+        let after = app.buffer()[(end, y)].symbol().to_string();
+        assert!(after.contains(PICTURE), "{after:?}");
+        assert!(
+            after.chars().count() >= 4,
+            "the run was not mended: {after:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn on_sixel_the_readings_keep_to_a_strip_beside_the_sky() {
+    local(async {
+        use textual_rs::image::ImageProtocol;
+        let report = weather::parse(SEATTLE).unwrap();
+        let app = textual_rs::App::new(move || {
+            Box::new(
+                WeatherScreen::with_status("Seattle", Status::Ready(report))
+                    .with_fetcher(offline()),
+            )
+        })
+        .with_css(CSS)
+        .with_image_protocol(ImageProtocol::Sixel);
+        let app = TestApp::from_app(100, 34, app);
+        // Sixel hides text drawn over a picture, so it stays clear of it
+        let x = (4..12)
+            .find_map(|y| column_of(&app, y, "Seattle, Washington"))
+            .expect("no place name");
+        assert!(x >= 64, "the place name is at column {x}, on the picture");
     })
     .await;
 }

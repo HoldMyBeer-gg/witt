@@ -723,10 +723,12 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
     let height = hero_rows as usize * 2;
     let (top, bottom) = gfx::sky(kind, phase);
     let width = pen.area.width as usize;
-    // Text cannot sit on a true-pixel picture, so with pixels the sky is
-    // the left part of the banner and the readings get a strip of
-    // ordinary cells on its right, shaded to match.
-    let beside = pen.scale.is_some() && width > READINGS_COLS + 30;
+    // On the Kitty protocol text can sit on a picture, so the readings
+    // go on the sky. Sixel and iTerm2 hide text drawn over a picture, so
+    // there the sky is the left part of the banner and the readings get
+    // a strip of ordinary cells on its right, shaded to match.
+    let on_picture = pen.ctx.image_protocol() == ImageProtocol::Kitty;
+    let beside = pen.scale.is_some() && !on_picture && width > READINGS_COLS + 30;
     let sky_cols = if beside { width - READINGS_COLS } else { width };
     let scale = pen.scale.unwrap_or((1, 1));
     let mut sky = Canvas::gradient_scaled(sky_cols, height, scale, top, bottom);
@@ -790,8 +792,8 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
     }
 }
 
-/// Columns kept clear of the sky picture for the readings when the sky
-/// is drawn in true pixels.
+/// Columns kept clear of the sky picture for the readings on protocols
+/// that cannot show text over a picture.
 const READINGS_COLS: usize = 36;
 
 const CURVE_ROWS: u16 = 4;

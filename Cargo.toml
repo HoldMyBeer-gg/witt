@@ -6,7 +6,7 @@ description = "A terminal weather screen built on textual-rs"
 license = "MIT"
 
 [dependencies]
-textual-rs = { version = "0.6.6", features = ["images"] }
+textual-rs = { version = "0.6.7", features = ["images"] }
 ratatui = { version = "0.30.0", features = ["crossterm_0_29"] }
 crossterm = "0.29.0"
 tokio = { version = "1", features = ["rt", "macros", "time"] }

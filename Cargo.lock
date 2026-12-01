@@ -2251,9 +2251,9 @@ dependencies = [
 
 [[package]]
 name = "textual-rs"
-version = "0.6.6"
+version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a32db1403370e3a3fc7b267060c698d69c48d82483a44317f11fb6c98bcd183c"
+checksum = "c252cceb2181e4356393f2954fad1e886022cd1426a57657cca392e8aed9373a"
 dependencies = [
  "any_spawner",
  "anyhow",
@@ -2279,9 +2279,9 @@ dependencies = [
 
 [[package]]
 name = "textual-rs-macros"
-version = "0.6.6"
+version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "453b291f3a852ce2cb55fe45b1beef8d086957d9c0f07633f08c75e45143481e"
+checksum = "457f147b61eb4b9f65177bba36b5a5489e4673906a625b9a31ed2a599f8f1631"
 dependencies = [
  "proc-macro2",
  "quote",
