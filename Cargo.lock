@@ -2251,9 +2251,9 @@ dependencies = [
 
 [[package]]
 name = "textual-rs"
-version = "0.6.7"
+version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c252cceb2181e4356393f2954fad1e886022cd1426a57657cca392e8aed9373a"
+checksum = "540131cee2a9715de3bf0269dee70ce53538a2425c1e23f576bcd1a9f8c3be12"
 dependencies = [
  "any_spawner",
  "anyhow",
@@ -2268,6 +2268,7 @@ dependencies = [
  "ratatui",
  "ratatui-image",
  "reactive_graph",
+ "rustix 1.1.6",
  "slotmap",
  "strsim",
  "taffy",
@@ -2279,9 +2280,9 @@ dependencies = [
 
 [[package]]
 name = "textual-rs-macros"
-version = "0.6.7"
+version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "457f147b61eb4b9f65177bba36b5a5489e4673906a625b9a31ed2a599f8f1631"
+checksum = "594c4b35913a7a264bef29de964d332e1bc7f6c8ca727fed7ac75d090b88056c"
 dependencies = [
  "proc-macro2",
  "quote",

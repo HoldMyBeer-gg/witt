@@ -594,7 +594,7 @@ async fn on_kitty_the_readings_sit_on_the_pixel_sky() {
 }
 
 #[tokio::test]
-async fn on_sixel_the_readings_keep_to_a_strip_beside_the_sky() {
+async fn on_sixel_the_readings_sit_on_the_pixel_sky_too() {
     local(async {
         use textual_rs::image::ImageProtocol;
         let report = weather::parse(SEATTLE).unwrap();
@@ -607,11 +607,10 @@ async fn on_sixel_the_readings_keep_to_a_strip_beside_the_sky() {
         .with_css(CSS)
         .with_image_protocol(ImageProtocol::Sixel);
         let app = TestApp::from_app(100, 34, app);
-        // Sixel hides text drawn over a picture, so it stays clear of it
         let x = (4..12)
             .find_map(|y| column_of(&app, y, "Seattle, Washington"))
             .expect("no place name");
-        assert!(x >= 64, "the place name is at column {x}, on the picture");
+        assert!(x < 60, "the place name is at column {x}, off to the side");
     })
     .await;
 }

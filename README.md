@@ -54,9 +54,8 @@ go out through the textual-rs `Image` widget.
   `TEXTUAL_IMAGE_PROTOCOL=sixel` for true pixels.
 - **Everything else:** half blocks, two per character cell.
 
-The readings sit on the sky with half blocks and on the Kitty protocol.
-With Sixel they sit in a strip beside it, because text drawn over a Sixel
-picture does not show.
+The readings are written over the sky in every mode. textual-rs keeps a
+true-pixel picture whole around text drawn on it.
 
 ## Where the weather comes from
 

@@ -723,15 +723,8 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
     let height = hero_rows as usize * 2;
     let (top, bottom) = gfx::sky(kind, phase);
     let width = pen.area.width as usize;
-    // On the Kitty protocol text can sit on a picture, so the readings
-    // go on the sky. Sixel and iTerm2 hide text drawn over a picture, so
-    // there the sky is the left part of the banner and the readings get
-    // a strip of ordinary cells on its right, shaded to match.
-    let on_picture = pen.ctx.image_protocol() == ImageProtocol::Kitty;
-    let beside = pen.scale.is_some() && !on_picture && width > READINGS_COLS + 30;
-    let sky_cols = if beside { width - READINGS_COLS } else { width };
     let scale = pen.scale.unwrap_or((1, 1));
-    let mut sky = Canvas::gradient_scaled(sky_cols, height, scale, top, bottom);
+    let mut sky = Canvas::gradient_scaled(width, height, scale, top, bottom);
     if night && matches!(kind, Kind::Sun | Kind::PartCloud) {
         gfx::draw_stars(&mut sky);
     }
@@ -753,13 +746,8 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
         gfx::draw_number(&mut sky, &label, text_x, y, 2, ink);
         text_x += gfx::number_width(&label, 2) + 3;
     }
-    if beside {
-        // the strip for the readings, drawn first so the sky's last
-        // column is never under it
-        let strip = Canvas::gradient(READINGS_COLS, height, top, bottom);
-        strip.paint(pen.buf, pen.area, sky_cols as u16, 0);
-        text_x = sky_cols + 2;
-    }
+    // The readings are written over the sky. With true pixels textual-rs
+    // keeps the picture whole around them.
     pen.picture(0, &sky, 0, 0);
 
     let feels = if big_temp {
@@ -791,10 +779,6 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
         pen.put(text_x as u16, row, text, style);
     }
 }
-
-/// Columns kept clear of the sky picture for the readings on protocols
-/// that cannot show text over a picture.
-const READINGS_COLS: usize = 36;
 
 const CURVE_ROWS: u16 = 4;
 const BAR_ROWS: u16 = 2;
