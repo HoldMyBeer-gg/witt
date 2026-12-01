@@ -63,79 +63,94 @@ fn has_braille(text: &str) -> bool {
 
 #[tokio::test]
 async fn a_roomy_screen_shows_the_sky_the_curve_and_three_cards() {
-    let report = weather::parse(SEATTLE).unwrap();
-    let app = app_with(100, 34, Status::Ready(report));
-    let text = screen_text(&app);
-    for want in [
-        "Seattle, Washington",
-        "feels 48°F",
-        "Overcast",
-        "Wind S 19 mph",
-        "Humidity 77%",
-        "12am",
-        "12pm",
-        "9pm",
-        "82%",
-        "Mon 11/30",
-        "Tue 12/01",
-        "Wed 12/02",
-        "52° / 45°",
-    ] {
-        assert!(text.contains(want), "missing {want:?} in:\n{text}");
-    }
-    // the temperature is drawn as big pixels, not typed
-    assert!(!text.contains("53°F"), "{text}");
-    assert!(text.contains('▀'), "no sky in:\n{text}");
-    assert!(has_braille(&text), "no curve in:\n{text}");
-    assert_eq!(text.matches("° / ").count(), 3, "{text}");
-    assert!(has_card_frames(&text), "no card border in:\n{text}");
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let app = app_with(100, 34, Status::Ready(report));
+        let text = screen_text(&app);
+        for want in [
+            "Seattle, Washington",
+            "feels 48°F",
+            "Overcast",
+            "Wind S 19 mph",
+            "Humidity 77%",
+            "12am",
+            "12pm",
+            "9pm",
+            "82%",
+            "Mon 11/30",
+            "Tue 12/01",
+            "Wed 12/02",
+            "52° / 45°",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        // the temperature is drawn as big pixels, not typed
+        assert!(!text.contains("53°F"), "{text}");
+        assert!(text.contains('▀'), "no sky in:\n{text}");
+        assert!(has_braille(&text), "no curve in:\n{text}");
+        assert_eq!(text.matches("° / ").count(), 3, "{text}");
+        assert!(has_card_frames(&text), "no card border in:\n{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn the_sky_is_painted_in_true_colour() {
-    use ratatui::style::Color;
-    let report = weather::parse(SEATTLE).unwrap();
-    let app = app_with(100, 34, Status::Ready(report));
-    // row 4 is the first forecast row, under the header and the place box
-    let cell = &app.buffer()[(98, 4)];
-    assert_eq!(cell.symbol(), "▀");
-    assert!(matches!(cell.fg, Color::Rgb(..)), "{:?}", cell.fg);
-    assert!(matches!(cell.bg, Color::Rgb(..)), "{:?}", cell.bg);
+    local(async {
+        use ratatui::style::Color;
+        let report = weather::parse(SEATTLE).unwrap();
+        let app = app_with(100, 34, Status::Ready(report));
+        // row 4 is the first forecast row, under the header and the place box
+        let cell = &app.buffer()[(98, 4)];
+        assert_eq!(cell.symbol(), "▀");
+        assert!(matches!(cell.fg, Color::Rgb(..)), "{:?}", cell.fg);
+        assert!(matches!(cell.bg, Color::Rgb(..)), "{:?}", cell.bg);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_short_screen_keeps_the_numbers_and_drops_the_curve() {
-    let report = weather::parse(SEATTLE).unwrap();
-    let app = app_with(100, 24, Status::Ready(report));
-    let text = screen_text(&app);
-    for want in [
-        "Seattle, Washington",
-        "12pm",
-        "82%",
-        "Mon 11/30",
-        "Wed 12/02",
-    ] {
-        assert!(text.contains(want), "missing {want:?} in:\n{text}");
-    }
-    assert!(!has_braille(&text), "{text}");
-    assert!(!has_card_frames(&text), "{text}");
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let app = app_with(100, 24, Status::Ready(report));
+        let text = screen_text(&app);
+        for want in [
+            "Seattle, Washington",
+            "12pm",
+            "82%",
+            "Mon 11/30",
+            "Wed 12/02",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        assert!(!has_braille(&text), "{text}");
+        assert!(!has_card_frames(&text), "{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_narrow_screen_types_the_temperature() {
-    let report = weather::parse(SEATTLE).unwrap();
-    let app = app_with(60, 34, Status::Ready(report));
-    let text = screen_text(&app);
-    assert!(text.contains("53°F  feels 48°F"), "{text}");
-    assert!(text.contains("Mon 11/30"), "{text}");
-    assert!(!has_card_frames(&text), "{text}");
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let app = app_with(60, 34, Status::Ready(report));
+        let text = screen_text(&app);
+        assert!(text.contains("53°F  feels 48°F"), "{text}");
+        assert!(text.contains("Mon 11/30"), "{text}");
+        assert!(!has_card_frames(&text), "{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_failed_fetch_shows_the_reason() {
-    let app = app_with(90, 30, Status::Failed("Unknown location".into()));
-    let text = screen_text(&app);
-    assert!(text.contains("Unknown location"), "{text}");
+    local(async {
+        let app = app_with(90, 30, Status::Failed("Unknown location".into()));
+        let text = screen_text(&app);
+        assert!(text.contains("Unknown location"), "{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -202,24 +217,30 @@ async fn a_failed_refresh_leaves_the_forecast_up_with_a_note() {
 
 #[tokio::test]
 async fn the_footer_lists_the_screens_keys() {
-    let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
-    let text = screen_text(&app);
-    let footer = text.lines().last().unwrap();
-    for want in [
-        "Ctrl+R", "Refresh", "Ctrl+T", "Motion", "Ctrl+D", "View", "Ctrl+Q", "Quit",
-    ] {
-        assert!(footer.contains(want), "no {want} in footer: {footer:?}");
-    }
-    // the header no longer has to carry them
-    assert!(!text.lines().next().unwrap().contains("Ctrl+R"), "{text}");
+    local(async {
+        let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
+        let text = screen_text(&app);
+        let footer = text.lines().last().unwrap();
+        for want in [
+            "Ctrl+R", "Refresh", "Ctrl+T", "Motion", "Ctrl+D", "View", "Ctrl+Q", "Quit",
+        ] {
+            assert!(footer.contains(want), "no {want} in footer: {footer:?}");
+        }
+        // the header no longer has to carry them
+        assert!(!text.lines().next().unwrap().contains("Ctrl+R"), "{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_tiny_terminal_does_not_panic() {
-    let report = weather::parse(SEATTLE).unwrap();
-    for (w, h) in [(12, 6), (1, 1), (200, 6), (30, 60), (71, 31), (79, 26)] {
-        let _ = app_with(w, h, Status::Ready(report.clone()));
-    }
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        for (w, h) in [(12, 6), (1, 1), (200, 6), (30, 60), (71, 31), (79, 26)] {
+            let _ = app_with(w, h, Status::Ready(report.clone()));
+        }
+    })
+    .await;
 }
 
 fn hero_cells(app: &TestApp) -> Vec<String> {
@@ -243,116 +264,134 @@ fn pouring() -> weather::Report {
 
 #[tokio::test]
 async fn ctrl_t_switches_the_falling_rain_off_and_on() {
-    use crossterm::event::KeyModifiers;
-    let mut app = app_with(100, 34, Status::Ready(pouring()));
-    let raining = hero_cells(&app);
-    app.pilot()
-        .press_with_modifiers(KeyCode::Char('t'), KeyModifiers::CONTROL)
-        .await;
-    let still = hero_cells(&app);
-    assert_ne!(raining, still, "the rain did not stop");
-    app.pilot()
-        .press_with_modifiers(KeyCode::Char('t'), KeyModifiers::CONTROL)
-        .await;
-    assert_eq!(raining, hero_cells(&app));
-    assert!(screen_text(&app).contains("Motion"));
+    local(async {
+        use crossterm::event::KeyModifiers;
+        let mut app = app_with(100, 34, Status::Ready(pouring()));
+        let raining = hero_cells(&app);
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('t'), KeyModifiers::CONTROL)
+            .await;
+        let still = hero_cells(&app);
+        assert_ne!(raining, still, "the rain did not stop");
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('t'), KeyModifiers::CONTROL)
+            .await;
+        assert_eq!(raining, hero_cells(&app));
+        assert!(screen_text(&app).contains("Motion"));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_still_screen_has_no_rain_in_the_sky() {
-    let moving = app_with(100, 34, Status::Ready(pouring()));
-    let still = TestApp::new_styled(100, 34, CSS, || {
-        Box::new(
-            WeatherScreen::with_status("Seattle", Status::Ready(pouring()))
-                .with_motion(false)
-                .with_fetcher(offline()),
-        )
-    });
-    assert_ne!(hero_cells(&moving), hero_cells(&still));
+    local(async {
+        let moving = app_with(100, 34, Status::Ready(pouring()));
+        let still = TestApp::new_styled(100, 34, CSS, || {
+            Box::new(
+                WeatherScreen::with_status("Seattle", Status::Ready(pouring()))
+                    .with_motion(false)
+                    .with_fetcher(offline()),
+            )
+        });
+        assert_ne!(hero_cells(&moving), hero_cells(&still));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn the_readings_stay_readable_in_the_rain() {
-    let app = app_with(100, 34, Status::Ready(pouring()));
-    let text = screen_text(&app);
-    for want in ["Seattle, Washington", "Heavy rain", "Wind S 19 mph"] {
-        assert!(text.contains(want), "missing {want:?} in:\n{text}");
-    }
+    local(async {
+        let app = app_with(100, 34, Status::Ready(pouring()));
+        let text = screen_text(&app);
+        for want in ["Seattle, Washington", "Heavy rain", "Wind S 19 mph"] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn the_curve_and_the_cards_sit_on_the_panel_colour() {
-    use ratatui::style::Color;
-    let report = weather::parse(SEATTLE).unwrap();
-    let app = app_with(100, 34, Status::Ready(report));
-    let buf = app.buffer();
-    // the last column of the forecast is never drawn on
-    let panel = buf[(99, 14)].bg;
-    assert_ne!(panel, Color::Reset);
-    let mut curve = 0;
-    for y in 12..33 {
-        for x in 0..100 {
-            let cell = &buf[(x, y)];
-            let ch = cell.symbol().chars().next().unwrap_or(' ');
-            if ('\u{2801}'..='\u{28FF}').contains(&ch) {
-                curve += 1;
-                assert_eq!(cell.bg, panel, "curve cell at {x},{y}");
-            }
-            assert_ne!(cell.bg, Color::Reset, "bare background at {x},{y}");
-            if ('\u{2580}'..='\u{259F}').contains(&ch) && cell.fg == Color::Reset {
-                // a dim empty rain bar is the only block left in plain ink
-                assert_eq!(ch, '▁', "bare ink at {x},{y}: {ch:?}");
+    local(async {
+        use ratatui::style::Color;
+        let report = weather::parse(SEATTLE).unwrap();
+        let app = app_with(100, 34, Status::Ready(report));
+        let buf = app.buffer();
+        // the last column of the forecast is never drawn on
+        let panel = buf[(99, 14)].bg;
+        assert_ne!(panel, Color::Reset);
+        let mut curve = 0;
+        for y in 12..33 {
+            for x in 0..100 {
+                let cell = &buf[(x, y)];
+                let ch = cell.symbol().chars().next().unwrap_or(' ');
+                if ('\u{2801}'..='\u{28FF}').contains(&ch) {
+                    curve += 1;
+                    assert_eq!(cell.bg, panel, "curve cell at {x},{y}");
+                }
+                assert_ne!(cell.bg, Color::Reset, "bare background at {x},{y}");
+                if ('\u{2580}'..='\u{259F}').contains(&ch) && cell.fg == Color::Reset {
+                    // a dim empty rain bar is the only block left in plain ink
+                    assert_eq!(ch, '▁', "bare ink at {x},{y}: {ch:?}");
+                }
             }
         }
-    }
-    assert!(curve > 0);
+        assert!(curve > 0);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_long_description_wraps_inside_a_narrow_card() {
-    let mut report = weather::parse(SEATTLE).unwrap();
-    for hour in &mut report.days[0].hours {
-        hour.desc = "Moderate rain".into();
-    }
-    let app = app_with(86, 34, Status::Ready(report));
-    let text = screen_text(&app);
-    let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
-    let (row, col) = lines
-        .iter()
-        .enumerate()
-        .skip(12)
-        .find_map(|(y, l)| {
-            let line: String = l.iter().collect();
-            line.find("Moderate")
-                .map(|b| (y, line[..b].chars().count()))
-        })
-        .expect("no Moderate on a card");
-    let below: String = lines[row + 1][col..col + 4].iter().collect();
-    assert_eq!(below, "rain", "{text}");
+    local(async {
+        let mut report = weather::parse(SEATTLE).unwrap();
+        for hour in &mut report.days[0].hours {
+            hour.desc = "Moderate rain".into();
+        }
+        let app = app_with(86, 34, Status::Ready(report));
+        let text = screen_text(&app);
+        let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+        let (row, col) = lines
+            .iter()
+            .enumerate()
+            .skip(12)
+            .find_map(|(y, l)| {
+                let line: String = l.iter().collect();
+                line.find("Moderate")
+                    .map(|b| (y, line[..b].chars().count()))
+            })
+            .expect("no Moderate on a card");
+        let below: String = lines[row + 1][col..col + 4].iter().collect();
+        assert_eq!(below, "rain", "{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn resizing_reflows_the_forecast() {
-    let report = weather::parse(SEATTLE).unwrap();
-    let mut app = app_with(100, 34, Status::Ready(report));
-    assert!(screen_text(&app).contains('▕'), "cards at 100x34");
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let mut app = app_with(100, 34, Status::Ready(report));
+        assert!(screen_text(&app).contains('▕'), "cards at 100x34");
 
-    app.resize(100, 24);
-    let short = screen_text(&app);
-    assert!(!has_card_frames(&short), "{short}");
-    assert!(!has_braille(&short), "{short}");
-    assert!(short.contains("Mon 11/30"), "{short}");
+        app.resize(100, 24);
+        let short = screen_text(&app);
+        assert!(!has_card_frames(&short), "{short}");
+        assert!(!has_braille(&short), "{short}");
+        assert!(short.contains("Mon 11/30"), "{short}");
 
-    app.resize(60, 34);
-    let narrow = screen_text(&app);
-    assert!(narrow.contains("53°F  feels 48°F"), "{narrow}");
-    assert!(has_braille(&narrow), "{narrow}");
-    assert!(!has_card_frames(&narrow), "{narrow}");
+        app.resize(60, 34);
+        let narrow = screen_text(&app);
+        assert!(narrow.contains("53°F  feels 48°F"), "{narrow}");
+        assert!(has_braille(&narrow), "{narrow}");
+        assert!(!has_card_frames(&narrow), "{narrow}");
 
-    app.resize(100, 34);
-    let back = screen_text(&app);
-    assert!(has_card_frames(&back) && has_braille(&back), "{back}");
-    assert_eq!(back.matches("° / ").count(), 3, "{back}");
+        app.resize(100, 34);
+        let back = screen_text(&app);
+        assert!(has_card_frames(&back) && has_braille(&back), "{back}");
+        assert_eq!(back.matches("° / ").count(), 3, "{back}");
+    })
+    .await;
 }
 
 #[test]
@@ -362,33 +401,39 @@ fn the_layout_breakpoints_live_in_the_stylesheet() {
 
 #[tokio::test]
 async fn the_source_is_named_and_each_failure_gets_a_line() {
-    let report = weather::parse(SEATTLE).unwrap();
-    let text = screen_text(&app_with(100, 34, Status::Ready(report)));
-    assert!(text.contains("via wttr.in"), "{text}");
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let text = screen_text(&app_with(100, 34, Status::Ready(report)));
+        assert!(text.contains("via wttr.in"), "{text}");
 
-    let why = "wttr.in: HTTP 500\nweather.gov: no place called Zzzq";
-    let text = screen_text(&app_with(90, 30, Status::Failed(why.into())));
-    let rows: Vec<&str> = text.lines().collect();
-    let first = rows
-        .iter()
-        .position(|r| r.contains("wttr.in: HTTP 500"))
-        .unwrap();
-    assert!(
-        rows[first + 1].contains("weather.gov: no place called Zzzq"),
-        "{text}"
-    );
-    assert!(text.contains("Type a zip or city"), "{text}");
+        let why = "wttr.in: HTTP 500\nweather.gov: no place called Zzzq";
+        let text = screen_text(&app_with(90, 30, Status::Failed(why.into())));
+        let rows: Vec<&str> = text.lines().collect();
+        let first = rows
+            .iter()
+            .position(|r| r.contains("wttr.in: HTTP 500"))
+            .unwrap();
+        assert!(
+            rows[first + 1].contains("weather.gov: no place called Zzzq"),
+            "{text}"
+        );
+        assert!(text.contains("Type a zip or city"), "{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn three_words_fit_on_the_narrowest_card() {
-    let mut report = weather::parse(SEATTLE).unwrap();
-    for hour in &mut report.days[2].hours {
-        hour.desc = "Chance Light Rain".into();
-    }
-    // 78 columns is the narrowest screen that still shows cards
-    let text = screen_text(&app_with(78, 34, Status::Ready(report)));
-    assert!(text.contains("Light Rain"), "{text}");
+    local(async {
+        let mut report = weather::parse(SEATTLE).unwrap();
+        for hour in &mut report.days[2].hours {
+            hour.desc = "Chance Light Rain".into();
+        }
+        // 78 columns is the narrowest screen that still shows cards
+        let text = screen_text(&app_with(78, 34, Status::Ready(report)));
+        assert!(text.contains("Light Rain"), "{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -416,7 +461,7 @@ async fn the_timed_refresh_does_not_blank_the_screen() {
         let mut app = TestApp::new_styled(100, 34, CSS, move || {
             Box::new(
                 WeatherScreen::with_status("Seattle", Status::Ready(report))
-                    .with_refresh_every(Duration::ZERO)
+                    .with_refresh_every(Duration::from_millis(1))
                     .with_fetcher(offline()),
             )
         });
@@ -428,13 +473,45 @@ async fn the_timed_refresh_does_not_blank_the_screen() {
     .await;
 }
 
-#[test]
-fn a_refresh_comes_due_after_its_interval() {
-    use std::time::Duration;
-    use weather_tui::ui::{refresh_due, REFRESH_EVERY};
-    assert_eq!(REFRESH_EVERY, Duration::from_secs(15 * 60));
-    assert!(!refresh_due(Duration::from_secs(14 * 60), REFRESH_EVERY));
-    assert!(refresh_due(Duration::from_secs(15 * 60), REFRESH_EVERY));
+#[tokio::test]
+async fn the_forecast_refreshes_itself_on_a_timer() {
+    local(async {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        assert_eq!(weather_tui::ui::REFRESH_EVERY, Duration::from_secs(15 * 60));
+
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let counter = fetches.clone();
+        let report = weather::parse(SEATTLE).unwrap();
+        let fresh = report.clone();
+        let fetcher: Fetcher = Arc::new(move |_place: &str| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(fresh.clone())
+        });
+        // starts with a forecast, so the only fetches are the timer's
+        let mut app = TestApp::new_styled(100, 34, CSS, move || {
+            Box::new(
+                WeatherScreen::with_status("Seattle", Status::Ready(report))
+                    .with_refresh_every(Duration::from_millis(20))
+                    .with_fetcher(fetcher),
+            )
+        });
+        assert_eq!(
+            fetches.load(Ordering::SeqCst),
+            0,
+            "fetched before the first tick"
+        );
+        let ticked = app
+            .pilot()
+            .settle_until(
+                |_| fetches.load(Ordering::SeqCst) >= 3,
+                Duration::from_secs(2),
+            )
+            .await;
+        assert!(ticked, "only {} fetches", fetches.load(Ordering::SeqCst));
+        assert!(!screen_text(&app).contains("Loading"));
+    })
+    .await;
 }
 
 #[test]
@@ -479,48 +556,57 @@ fn is_picture(app: &TestApp, x: u16, y: u16) -> bool {
 
 #[tokio::test]
 async fn true_pixels_put_the_readings_beside_the_sky_not_on_it() {
-    let app = pixel_app(100, 34, weather::parse(SEATTLE).unwrap());
-    let text = screen_text(&app);
-    for want in [
-        "Seattle, Washington",
-        "Overcast",
-        "feels 48°F",
-        "Wind S 19 mph",
-    ] {
-        assert!(text.contains(want), "missing {want:?} in:\n{text}");
-    }
-    // rows 4 to 11 are the sky banner
-    let mut picture_cells = 0;
-    for y in 4..12 {
-        assert!(is_picture(&app, 0, y), "no picture at the start of row {y}");
-        // one unbroken run from the left edge: text cutting into a
-        // picture row blanks everything to its right
-        let run = (0..100).take_while(|&x| is_picture(&app, x, y)).count();
-        let total = (0..100).filter(|&x| is_picture(&app, x, y)).count();
-        assert_eq!(run, total, "picture row {y} is broken up");
-        assert!(run >= 50, "picture row {y} is only {run} cells");
-        picture_cells += run;
-    }
-    assert!(picture_cells > 400);
+    local(async {
+        let app = pixel_app(100, 34, weather::parse(SEATTLE).unwrap());
+        let text = screen_text(&app);
+        for want in [
+            "Seattle, Washington",
+            "Overcast",
+            "feels 48°F",
+            "Wind S 19 mph",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        // rows 4 to 11 are the sky banner
+        let mut picture_cells = 0;
+        for y in 4..12 {
+            assert!(is_picture(&app, 0, y), "no picture at the start of row {y}");
+            // one unbroken run from the left edge: text cutting into a
+            // picture row blanks everything to its right
+            let run = (0..100).take_while(|&x| is_picture(&app, x, y)).count();
+            let total = (0..100).filter(|&x| is_picture(&app, x, y)).count();
+            assert_eq!(run, total, "picture row {y} is broken up");
+            assert!(run >= 50, "picture row {y} is only {run} cells");
+            picture_cells += run;
+        }
+        assert!(picture_cells > 400);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn true_pixels_draw_the_card_icons_too() {
-    let app = pixel_app(100, 34, weather::parse(SEATTLE).unwrap());
-    let buf = app.buffer();
-    let in_cards = (24..32)
-        .flat_map(|y| (0..100).map(move |x| (x, y)))
-        .filter(|&(x, y)| buf[(x, y)].symbol().contains(PICTURE))
-        .count();
-    // three icons, eleven cells wide and four tall
-    assert_eq!(in_cards, 3 * 11 * 4, "{}", screen_text(&app));
+    local(async {
+        let app = pixel_app(100, 34, weather::parse(SEATTLE).unwrap());
+        let buf = app.buffer();
+        let in_cards = (24..32)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .filter(|&(x, y)| buf[(x, y)].symbol().contains(PICTURE))
+            .count();
+        // three icons, eleven cells wide and four tall
+        assert_eq!(in_cards, 3 * 11 * 4, "{}", screen_text(&app));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn without_a_picture_protocol_nothing_is_sent_as_pixels() {
-    let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
-    let any = (0..34).any(|y| (0..100).any(|x| is_picture(&app, x, y)));
-    assert!(!any);
+    local(async {
+        let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
+        let any = (0..34).any(|y| (0..100).any(|x| is_picture(&app, x, y)));
+        assert!(!any);
+    })
+    .await;
 }
 
 /// Words only the dashboard shows.
@@ -528,158 +614,191 @@ const TILES: [&str; 5] = ["Next hours", "Dewpoint", "Sunrise", "Breezy", "From S
 
 #[tokio::test]
 async fn a_big_window_gets_the_dashboard() {
-    let report = weather::parse(SEATTLE).unwrap();
-    let text = screen_text(&app_with(130, 44, Status::Ready(report)));
-    for want in TILES {
-        assert!(text.contains(want), "missing {want:?} in:\n{text}");
-    }
-    // the sky, the day cards and the days ahead are all there
-    for want in [
-        "Seattle, Washington",
-        "Tue 12/01",
-        "Wed 12/02",
-        "19 mph",
-        "77%",
-    ] {
-        assert!(text.contains(want), "missing {want:?} in:\n{text}");
-    }
-    // highs and lows: three day cards, plus the two days in the column
-    assert_eq!(text.matches("° / ").count(), 5, "{text}");
-    // the compact screen's curve is not
-    assert!(!has_braille(&text), "{text}");
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let text = screen_text(&app_with(130, 44, Status::Ready(report)));
+        for want in TILES {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        // the sky, the day cards and the days ahead are all there
+        for want in [
+            "Seattle, Washington",
+            "Tue 12/01",
+            "Wed 12/02",
+            "19 mph",
+            "77%",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        // highs and lows: three day cards, plus the two days in the column
+        assert_eq!(text.matches("° / ").count(), 5, "{text}");
+        // the compact screen's curve is not
+        assert!(!has_braille(&text), "{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_middling_window_gets_the_dashboard_without_day_cards() {
-    let report = weather::parse(SEATTLE).unwrap();
-    let text = screen_text(&app_with(130, 34, Status::Ready(report)));
-    for want in TILES {
-        assert!(text.contains(want), "missing {want:?} in:\n{text}");
-    }
-    // only the two days in the column are left
-    assert_eq!(text.matches("° / ").count(), 2, "{text}");
-    assert!(
-        !has_card_frames(&text) || !text.contains("Mon 11/30"),
-        "{text}"
-    );
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let text = screen_text(&app_with(130, 34, Status::Ready(report)));
+        for want in TILES {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        // only the two days in the column are left
+        assert_eq!(text.matches("° / ").count(), 2, "{text}");
+        assert!(
+            !has_card_frames(&text) || !text.contains("Mon 11/30"),
+            "{text}"
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn four_spare_rows_under_the_tiles_hold_the_day_lines() {
-    let report = weather::parse(SEATTLE).unwrap();
-    for rows in [36, 39] {
-        let text = screen_text(&app_with(130, rows, Status::Ready(report.clone())));
-        assert!(text.contains("Dewpoint"), "{rows} rows:\n{text}");
-        // three day lines, plus the two days in the column
-        assert_eq!(text.matches("° / ").count(), 5, "{rows} rows:\n{text}");
-        let line = text
-            .lines()
-            .find(|l| l.contains("Mon 11/30"))
-            .unwrap_or_else(|| panic!("no day line at {rows} rows:\n{text}"));
-        assert!(
-            line.contains("52° / 45°") && line.contains("Light rain"),
-            "{line}"
-        );
-    }
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        for rows in [36, 39] {
+            let text = screen_text(&app_with(130, rows, Status::Ready(report.clone())));
+            assert!(text.contains("Dewpoint"), "{rows} rows:\n{text}");
+            // three day lines, plus the two days in the column
+            assert_eq!(text.matches("° / ").count(), 5, "{rows} rows:\n{text}");
+            let line = text
+                .lines()
+                .find(|l| l.contains("Mon 11/30"))
+                .unwrap_or_else(|| panic!("no day line at {rows} rows:\n{text}"));
+            assert!(
+                line.contains("52° / 45°") && line.contains("Light rain"),
+                "{line}"
+            );
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_small_window_keeps_the_compact_screen() {
-    let report = weather::parse(SEATTLE).unwrap();
-    for (w, h) in [(100, 44), (130, 30)] {
-        let text = screen_text(&app_with(w, h, Status::Ready(report.clone())));
-        assert!(!text.contains("Dewpoint"), "{w}x{h}:\n{text}");
-        assert!(text.contains("Today"), "{w}x{h}:\n{text}");
-    }
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        for (w, h) in [(100, 44), (130, 30)] {
+            let text = screen_text(&app_with(w, h, Status::Ready(report.clone())));
+            assert!(!text.contains("Dewpoint"), "{w}x{h}:\n{text}");
+            assert!(text.contains("Today"), "{w}x{h}:\n{text}");
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn ctrl_d_flips_between_the_dashboard_and_the_compact_screen() {
-    use crossterm::event::KeyModifiers;
-    let report = weather::parse(SEATTLE).unwrap();
-    let mut app = app_with(130, 44, Status::Ready(report));
-    assert!(screen_text(&app).contains("Dewpoint"));
-    app.pilot()
-        .press_with_modifiers(KeyCode::Char('d'), KeyModifiers::CONTROL)
-        .await;
-    let compact = screen_text(&app);
-    assert!(!compact.contains("Dewpoint"), "{compact}");
-    assert!(has_braille(&compact), "{compact}");
-    app.pilot()
-        .press_with_modifiers(KeyCode::Char('d'), KeyModifiers::CONTROL)
-        .await;
-    assert!(screen_text(&app).contains("Dewpoint"));
-    assert!(screen_text(&app).lines().last().unwrap().contains("View"));
+    local(async {
+        use crossterm::event::KeyModifiers;
+        let report = weather::parse(SEATTLE).unwrap();
+        let mut app = app_with(130, 44, Status::Ready(report));
+        assert!(screen_text(&app).contains("Dewpoint"));
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('d'), KeyModifiers::CONTROL)
+            .await;
+        let compact = screen_text(&app);
+        assert!(!compact.contains("Dewpoint"), "{compact}");
+        assert!(has_braille(&compact), "{compact}");
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('d'), KeyModifiers::CONTROL)
+            .await;
+        assert!(screen_text(&app).contains("Dewpoint"));
+        assert!(screen_text(&app).lines().last().unwrap().contains("View"));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn shrinking_the_window_drops_from_dashboard_to_compact_and_back() {
-    let report = weather::parse(SEATTLE).unwrap();
-    let mut app = app_with(130, 44, Status::Ready(report));
-    app.resize(100, 34);
-    let small = screen_text(&app);
-    assert!(
-        !small.contains("Dewpoint") && has_braille(&small),
-        "{small}"
-    );
-    app.resize(130, 44);
-    assert!(screen_text(&app).contains("Dewpoint"));
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let mut app = app_with(130, 44, Status::Ready(report));
+        app.resize(100, 34);
+        let small = screen_text(&app);
+        assert!(
+            !small.contains("Dewpoint") && has_braille(&small),
+            "{small}"
+        );
+        app.resize(130, 44);
+        assert!(screen_text(&app).contains("Dewpoint"));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn the_dashboard_survives_awkward_sizes() {
-    let report = weather::parse(SEATTLE).unwrap();
-    for (w, h) in [(110, 32), (111, 33), (300, 32), (110, 90), (250, 70)] {
-        let _ = app_with(w, h, Status::Ready(report.clone()));
-        let _ = pixel_app(w, h, report.clone());
-    }
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        for (w, h) in [(110, 32), (111, 33), (300, 32), (110, 90), (250, 70)] {
+            let _ = app_with(w, h, Status::Ready(report.clone()));
+            let _ = pixel_app(w, h, report.clone());
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn the_wind_tile_keeps_its_arrow_at_the_narrowest_dashboard() {
-    // 110 columns is the narrowest window that shows the dashboard
-    let app = app_with(110, 33, Status::Ready(weather::parse(SEATTLE).unwrap()));
-    let text = screen_text(&app);
-    let row = text
-        .lines()
-        .position(|l| l.contains("19 mph") && l.contains("77%"))
-        .expect("no wind tile row");
-    let line: Vec<char> = text.lines().nth(row).unwrap().chars().collect();
-    let wind_tile: String = line[..24].iter().collect();
-    assert!(
-        wind_tile.contains('▀') || wind_tile.contains('▄'),
-        "{wind_tile:?}"
-    );
+    local(async {
+        // 110 columns is the narrowest window that shows the dashboard
+        let app = app_with(110, 33, Status::Ready(weather::parse(SEATTLE).unwrap()));
+        let text = screen_text(&app);
+        let row = text
+            .lines()
+            .position(|l| l.contains("19 mph") && l.contains("77%"))
+            .expect("no wind tile row");
+        let line: Vec<char> = text.lines().nth(row).unwrap().chars().collect();
+        let wind_tile: String = line[..24].iter().collect();
+        assert!(
+            wind_tile.contains('▀') || wind_tile.contains('▄'),
+            "{wind_tile:?}"
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_wide_dashboard_has_room_for_long_descriptions_in_the_days_ahead() {
-    let mut report = weather::parse(SEATTLE).unwrap();
-    report.days[2].hours[0].desc = "Slight Chance Light Rain".into();
-    let text = screen_text(&app_with(140, 44, Status::Ready(report)));
-    assert!(text.contains("Slight Chance Light Rain"), "{text}");
+    local(async {
+        let mut report = weather::parse(SEATTLE).unwrap();
+        report.days[2].hours[0].desc = "Slight Chance Light Rain".into();
+        let text = screen_text(&app_with(140, 44, Status::Ready(report)));
+        assert!(text.contains("Slight Chance Light Rain"), "{text}");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn the_place_box_is_drawn_like_the_cards() {
-    use ratatui::style::Color;
-    let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
-    let text = screen_text(&app);
-    let rows: Vec<&str> = text.lines().collect();
-    // rows 1 to 3 are the box: a thin eighth-block frame, not the heavy
-    // half-block bars
-    assert!(rows[1].contains('▁'), "{:?}", rows[1]);
-    assert!(!rows[1].contains('▀') && !rows[3].contains('▄'), "{text}");
-    assert!(rows[1].contains("Place"), "{:?}", rows[1]);
-    // the same inside colour as a card
-    assert_eq!(app.buffer()[(50, 2)].bg, Color::Rgb(28, 32, 44));
+    local(async {
+        use ratatui::style::Color;
+        let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
+        let text = screen_text(&app);
+        let rows: Vec<&str> = text.lines().collect();
+        // rows 1 to 3 are the box: a thin eighth-block frame, not the heavy
+        // half-block bars
+        assert!(rows[1].contains('▁'), "{:?}", rows[1]);
+        assert!(!rows[1].contains('▀') && !rows[3].contains('▄'), "{text}");
+        assert!(rows[1].contains("Place"), "{:?}", rows[1]);
+        // the same inside colour as a card
+        assert_eq!(app.buffer()[(50, 2)].bg, Color::Rgb(28, 32, 44));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn the_place_box_frame_is_a_soft_blue_while_it_has_the_keyboard() {
-    use ratatui::style::Color;
-    let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
-    // the box has the keyboard from the start; its left edge is at (0, 2)
-    assert_eq!(app.buffer()[(0, 2)].symbol(), "▎");
-    assert_eq!(app.buffer()[(0, 2)].fg, Color::Rgb(143, 160, 216));
+    local(async {
+        use ratatui::style::Color;
+        let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
+        // the box has the keyboard from the start; its left edge is at (0, 2)
+        assert_eq!(app.buffer()[(0, 2)].symbol(), "▎");
+        assert_eq!(app.buffer()[(0, 2)].fg, Color::Rgb(143, 160, 216));
+    })
+    .await;
 }

@@ -10,6 +10,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use textual_rs::event::keybinding::KeyBinding;
+use textual_rs::event::timer::{TimerId, TimerTick};
 use textual_rs::image::ImageProtocol;
 use textual_rs::reactive::Reactive;
 use textual_rs::widget::context::AppContext;
@@ -129,11 +130,6 @@ pub enum Status {
 /// How often the forecast refreshes itself.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
 
-/// Whether it is time to refresh, `since` the last fetch began.
-pub fn refresh_due(since: Duration, every: Duration) -> bool {
-    since >= every
-}
-
 /// What to show once a fetch ends, and a short note to go with it.
 /// A forecast already on screen outlives a failed refresh.
 pub fn after_fetch(current: &Status, result: Result<Report, String>) -> (Status, String) {
@@ -199,8 +195,8 @@ pub struct WeatherScreen {
     /// A word about the last refresh, shown beside the source.
     note: Arc<Reactive<String>>,
     refresh_every: Cell<Duration>,
-    /// When the last fetch began.
-    last_fetch: Cell<Instant>,
+    /// The timer that asks for a refresh.
+    refresh_timer: Cell<Option<TimerId>>,
     /// True while a fetch is on its way.
     busy: Cell<bool>,
 }
@@ -219,7 +215,7 @@ impl WeatherScreen {
             motion: Arc::new(AtomicBool::new(true)),
             note: Arc::new(Reactive::new(String::new())),
             refresh_every: Cell::new(REFRESH_EVERY),
-            last_fetch: Cell::new(Instant::now()),
+            refresh_timer: Cell::new(None),
             busy: Cell::new(false),
         }
     }
@@ -260,7 +256,6 @@ impl WeatherScreen {
             self.status.set(Status::Loading(place.clone()));
             self.note.set(String::new());
         }
-        self.last_fetch.set(Instant::now());
         let Some(id) = self.own_id.get() else { return };
         self.busy.set(true);
         let fetch = self.fetcher.borrow().clone();
@@ -283,7 +278,9 @@ impl Widget for WeatherScreen {
         self.own_id.set(Some(id));
     }
 
-    fn on_mounted(&self, _id: WidgetId, ctx: &AppContext) {
+    fn on_mounted(&self, id: WidgetId, ctx: &AppContext) {
+        let timer = ctx.set_interval(id, self.refresh_every.get());
+        self.refresh_timer.set(Some(timer.id()));
         if self.fetch_on_mount.get() {
             self.load(ctx, false);
         }
@@ -371,6 +368,13 @@ impl Widget for WeatherScreen {
             self.load(ctx, false);
             return EventPropagation::Stop;
         }
+        if let Some(tick) = event.downcast_ref::<TimerTick>() {
+            // a refresh still on its way is left to finish
+            if Some(tick.timer) == self.refresh_timer.get() && !self.busy.get() {
+                self.load(ctx, true);
+            }
+            return EventPropagation::Stop;
+        }
         if let Some(done) = event.downcast_ref::<WorkerResult<Fetched>>() {
             let fetched = &done.value;
             if fetched.place == *self.place.borrow() {
@@ -385,14 +389,7 @@ impl Widget for WeatherScreen {
         EventPropagation::Continue
     }
 
-    fn render(&self, ctx: &AppContext, _area: Rect, _buf: &mut Buffer) {
-        // There is no timer to hang this on, so each frame checks the clock.
-        if !self.busy.get()
-            && refresh_due(self.last_fetch.get().elapsed(), self.refresh_every.get())
-        {
-            self.load(ctx, true);
-        }
-    }
+    fn render(&self, _ctx: &AppContext, _area: Rect, _buf: &mut Buffer) {}
 }
 
 /// What every panel reads: the forecast, the motion switch and the
