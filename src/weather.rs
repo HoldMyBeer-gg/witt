@@ -413,12 +413,33 @@ pub fn first_good(sources: &[Source], place: &str) -> Result<Report, String> {
     Err(reasons.join("\n"))
 }
 
-/// Fetch a forecast: wttr.in first, then the US weather service.
+/// Name a forecast after the place as the place lookup knows it, when
+/// there is one. Sources name places their own way: wttr.in gives the
+/// area of the nearest weather station, which can be an obscure
+/// neighbourhood and can change between requests.
+pub fn named(mut report: Report, spot: Option<&crate::geo::Spot>) -> Report {
+    if let Some(spot) = spot {
+        report.place = spot.label.clone();
+    }
+    report
+}
+
+/// Fetch a forecast: wttr.in first, then the US weather service. A
+/// typed place is looked up once, for its name and for the service that
+/// needs coordinates.
 pub fn fetch(place: &str) -> Result<Report, String> {
-    first_good(
-        &[(WTTR, &fetch_wttr), (crate::nws::NAME, &crate::nws::fetch)],
-        place,
-    )
+    let spot = if place.trim().is_empty() {
+        None
+    } else {
+        crate::geo::find(place).ok()
+    };
+    let nws = |typed: &str| match &spot {
+        Some(spot) => crate::nws::fetch_at(spot),
+        // looks the place up again, so the error says why that failed
+        None => crate::nws::fetch(typed),
+    };
+    first_good(&[(WTTR, &fetch_wttr), (crate::nws::NAME, &nws)], place)
+        .map(|report| named(report, spot.as_ref()))
 }
 
 #[cfg(test)]
@@ -625,5 +646,24 @@ mod tests {
         // with no clock to go by, the whole day is ahead
         report.local_minute = None;
         assert_eq!(report.upcoming(2)[0].1.hour, 0);
+    }
+
+    #[test]
+    fn a_typed_place_is_named_by_the_place_lookup_not_the_source() {
+        use crate::geo::Spot;
+        // wttr.in names the nearest weather station's area, which can be
+        // a neighbourhood nobody would call the place by
+        let report = parse(SEATTLE).unwrap();
+        let spot = Spot {
+            label: "North Hollywood, California".into(),
+            lat: 34.17,
+            lon: -118.38,
+        };
+        assert_eq!(
+            named(report.clone(), Some(&spot)).place,
+            "North Hollywood, California"
+        );
+        // nothing typed, or the lookup failed: the source's own name stays
+        assert_eq!(named(report, None).place, "Seattle, Washington");
     }
 }

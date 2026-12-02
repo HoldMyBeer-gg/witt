@@ -285,14 +285,18 @@ pub fn fetch(place: &str) -> Result<Report, String> {
     if place.trim().is_empty() {
         return Err("needs a zip or city typed in".to_string());
     }
-    let spot = crate::geo::find(place)?;
+    fetch_at(&crate::geo::find(place)?)
+}
+
+/// Fetch a forecast for a place already looked up.
+pub fn fetch_at(spot: &Spot) -> Result<Report, String> {
     let points = crate::weather::get_any(&points_url(spot.lat, spot.lon))?;
     let hourly = crate::weather::get(&hourly_url(&points)?)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    parse(&hourly, &spot, now)
+    parse(&hourly, spot, now)
 }
 
 #[cfg(test)]
