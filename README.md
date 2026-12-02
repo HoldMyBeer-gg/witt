@@ -28,6 +28,8 @@ address. `curl` must be installed; the app uses it to fetch forecasts.
 | Ctrl+R | Refresh now |
 | Ctrl+T | Switch falling rain and snow on or off |
 | Ctrl+D | Switch between the dashboard and the compact screen |
+| Ctrl+G | Give the radar the whole screen, and take it back |
+| Tab, then Space | Move to the menu and switch a feature off or on |
 | Ctrl+Q | Quit |
 
 `--still` starts with the motion off. The forecast refreshes by itself every
@@ -60,6 +62,26 @@ go out through the textual-rs `Image` widget.
 The readings are written over the sky in every mode. textual-rs keeps a
 true-pixel picture whole around text drawn on it.
 
+## Radar
+
+For places in the United States, witt shows the latest scan from the nearest
+NEXRAD weather radar: light rain in blue and green, heavy in yellow and
+orange, a downpour in red. The picture is centred on your place, with rings
+every 50 km and the outlines of the states and coast.
+
+- Ctrl+G shows it full screen at any window size.
+- A dashboard 49 rows or taller also carries it as a tile.
+
+witt reads the raw scan (NOAA NEXRAD Level II, from the public archive on AWS)
+and draws it itself, so it is as sharp as the terminal allows. A scan is about
+4 MB and the radar refreshes every ten minutes.
+
+## The menu
+
+In a window 120 columns or wider, a row of switches sits beside the place
+box: Hours, Wind, Humidity, Sun, Days, Radar. Press Tab to reach them and
+Space to switch a feature off or on.
+
 ## Where the weather comes from
 
 1. [wttr.in](https://wttr.in), which also finds you by IP address.
@@ -71,6 +93,9 @@ true-pixel picture whole around text drawn on it.
 The source in use is named on screen. With weather.gov the app works out
 feels-like temperature and sun times itself, since that service sends
 neither.
+
+Map outlines are from [Natural Earth](https://www.naturalearthdata.com),
+which is in the public domain. `tools/make_outlines.py` rebuilds them.
 
 ## Tests
 
