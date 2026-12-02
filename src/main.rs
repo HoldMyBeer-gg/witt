@@ -29,14 +29,5 @@ fn main() -> anyhow::Result<()> {
     let place = words.join(" ");
     let mut app =
         App::new(move || Box::new(WeatherScreen::new(&place).with_motion(!still))).with_css(CSS);
-    // Konsole draws true pixels well from 26.04 on, but has to be asked
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    if witt::term::konsole_wants_sixel(
-        env("KONSOLE_VERSION").as_deref(),
-        env("TMUX").is_some(),
-        env("TEXTUAL_IMAGE_PROTOCOL").is_some(),
-    ) {
-        app = app.with_image_protocol(textual_rs::image::ImageProtocol::Sixel);
-    }
     app.run()
 }
