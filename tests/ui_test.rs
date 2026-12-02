@@ -962,6 +962,49 @@ async fn a_big_window_gets_a_big_radar_tile_that_is_not_a_strip() {
 }
 
 #[tokio::test]
+async fn the_radar_tile_stands_clear_of_the_cards_and_the_days() {
+    local(async {
+        for (cols, rows) in [(140, 36), (140, 52), (300, 90)] {
+            let mut app = radar_app(cols, rows, Ok(rain_patch()));
+            let text = wait_for(&mut app, "KTST").await;
+            let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+            let top = lines
+                .iter()
+                .position(|l| String::from_iter(l).contains("KTST"))
+                .unwrap();
+            let bottom = lines
+                .iter()
+                .position(|l| String::from_iter(l).contains("heavy"))
+                .unwrap();
+            let from = lines[top].iter().position(|c| *c == 'K').unwrap();
+            // the map's own left edge, on a row of nothing but map
+            let row = &lines[top + 2];
+            assert_eq!(row[from], '▀', "{cols}x{rows}\n{text}");
+            let map = (0..=from)
+                .rev()
+                .take_while(|x| row[*x] == '▀')
+                .last()
+                .unwrap();
+            // two clear columns between the last hour card and the map
+            let before: String = lines[top + 2][map - 2..map].iter().collect();
+            assert_eq!(before, "  ", "{cols}x{rows}\n{text}");
+            let card_edge = lines[top + 2][..map]
+                .iter()
+                .rposition(|c| *c != ' ')
+                .unwrap();
+            assert!(
+                map - card_edge >= 3,
+                "{cols}x{rows}: {card_edge} then {map}\n{text}"
+            );
+            // and a clear row between the map and the first day
+            let under: String = lines[bottom + 1][map..].iter().collect();
+            assert!(under.trim().is_empty(), "{cols}x{rows}: {under:?}\n{text}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn ctrl_g_gives_the_radar_the_whole_screen_and_gives_it_back() {
     local(async {
         // a window too small for the dashboard still gets the full radar

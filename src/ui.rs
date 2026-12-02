@@ -174,18 +174,19 @@ DashRight {
 }
 /* The map takes the rows the days do not need, and the column is
    capped so the map stays near square: a cell is twice as tall as wide. */
-Radar { flex-grow: 1; }
+/* A column clear of the cards on its left, a row clear of the days. */
+Radar { flex-grow: 1; margin: 0 0 1 1; }
 Ahead { height: 21; }
 @media (min-height: 50) { DashRight { max-width: 80; } }
 @media (min-height: 70) { DashRight { max-width: 120; } }
 @media (min-height: 100) { DashRight { max-width: 180; } }
 /* A shorter window gets a short radar, and the days take what is left. */
 @media (max-height: 49) {
-    Radar { height: 13; flex-grow: 0; }
+    Radar { height: 12; flex-grow: 0; }
     Ahead { height: auto; flex-grow: 1; }
 }
 @media (max-height: 39) {
-    Radar { height: 9; }
+    Radar { height: 8; }
 }
 
 /* Ctrl+G gives the radar the whole screen. */
