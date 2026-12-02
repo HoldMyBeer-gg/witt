@@ -725,19 +725,33 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
     let t = clock.unwrap_or(0.0);
     let drift = gfx::drift(now.wind_mph, &now.wind_dir);
     if night && matches!(kind, Kind::Sun | Kind::PartCloud) {
-        gfx::draw_stars(&mut sky, gfx::layer_shift(gfx::Depth::Far, drift, t) * 0.2);
+        gfx::draw_stars(
+            &mut sky,
+            gfx::layer_shift(gfx::Depth::Far, drift, t) * 0.2,
+            t,
+        );
     }
     gfx::draw_backdrop(&mut sky, kind, night, drift, t);
     // Text colours come from the sky with its cloud but before anything
     // falls through it, so rain does not make them flicker.
     let mut clear = Canvas::gradient(width, height, top, bottom);
     gfx::draw_backdrop(&mut clear, kind, night, drift, t);
+    // lightning lights the whole sky for an instant, text backing too
+    let lit = if kind == Kind::Thunder && clock.is_some() {
+        gfx::flash(t)
+    } else {
+        0.0
+    };
+    if lit > 0.0 {
+        sky.wash((255, 255, 255), 0.22 * lit);
+        clear.wash((255, 255, 255), 0.22 * lit);
+    }
     let fall = gfx::fall_for(kind, now.code, now.wind_mph, &now.wind_dir);
     if let (Some(fall), Some(t)) = (fall, clock) {
         gfx::draw_fall(&mut sky, &fall, t);
     }
     let size = height as f32 - 2.0;
-    gfx::draw_icon(&mut sky, kind, night, 2.0, 1.0, size);
+    gfx::draw_icon_live(&mut sky, kind, night, 2.0, 1.0, size, t);
     let mut text_x = (size * 1.4).ceil() as usize + 4;
 
     if big_temp {

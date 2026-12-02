@@ -368,10 +368,44 @@ fn stroke(c: &mut Canvas, a: (f32, f32), b: (f32, f32), thick: f32, colour: Rgb,
     });
 }
 
-fn sun(c: &mut Canvas, cx: f32, cy: f32, r: f32) {
+/// Light that is strongest at (`cx`, `cy`) and fades smoothly to nothing
+/// `r` away, with no edge.
+fn glow(c: &mut Canvas, cx: f32, cy: f32, r: f32, colour: Rgb, alpha: f32) {
+    if c.w == 0 || c.h == 0 || r <= 0.0 {
+        return;
+    }
+    let (sx, sy) = (c.sx as f32, c.sy as f32);
+    let row = c.w * c.sx;
+    let x0 = ((cx - r) * sx).floor().max(0.0) as usize;
+    let y0 = ((cy - r) * sy).floor().max(0.0) as usize;
+    let x1 = (((cx + r) * sx).ceil().max(0.0) as usize).min(row.saturating_sub(1));
+    let y1 = (((cy + r) * sy).ceil().max(0.0) as usize).min((c.h * c.sy).saturating_sub(1));
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let (x, y) = ((px as f32 + 0.5) / sx, (py as f32 + 0.5) / sy);
+            let near = 1.0 - ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r;
+            if near > 0.0 {
+                let i = py * row + px;
+                c.px[i] = mix(c.px[i], colour, alpha * near * near);
+            }
+        }
+    }
+}
+
+/// The sun, its rays turned `t` seconds round and its glow breathing.
+fn sun(c: &mut Canvas, cx: f32, cy: f32, r: f32, t: f32) {
     let gold = (255, 205, 64);
+    glow(
+        c,
+        cx,
+        cy,
+        r * (2.8 + 0.2 * (t * 0.8).sin()),
+        (255, 226, 130),
+        0.22,
+    );
+    let spin = t * 0.12;
     for k in 0..8 {
-        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        let a = k as f32 * std::f32::consts::FRAC_PI_4 + spin;
         let (s, co) = a.sin_cos();
         stroke(
             c,
@@ -393,7 +427,16 @@ fn sun(c: &mut Canvas, cx: f32, cy: f32, r: f32) {
     );
 }
 
-fn moon(c: &mut Canvas, cx: f32, cy: f32, r: f32) {
+/// The moon, with a faint halo that swells and fades over `t`.
+fn moon(c: &mut Canvas, cx: f32, cy: f32, r: f32, t: f32) {
+    glow(
+        c,
+        cx,
+        cy,
+        r * 2.0,
+        (210, 220, 255),
+        0.14 + 0.05 * (t * 0.5).sin(),
+    );
     fill(
         c,
         (cx - r, cy - r, cx + r, cy + r),
@@ -454,11 +497,82 @@ pub fn layer_shift(depth: Depth, drift: f32, t: f32) -> f32 {
     drift * share * t
 }
 
+/// When lightning lights the sky at `t` seconds, and how strongly, from
+/// 0 to 1. Strikes come at uneven intervals, each a bright flash and a
+/// weaker one just after. The same `t` always gives the same answer.
+pub fn flash(t: f32) -> f32 {
+    if t < 0.0 {
+        return 0.0;
+    }
+    // one chance of a strike in every three seconds
+    let window = (t / 3.0).floor();
+    let n = window as u32;
+    if unit(n, 77) >= 0.45 {
+        return 0.0;
+    }
+    let since = t - (window * 3.0 + unit(n, 78) * 2.4);
+    if (0.0..0.06).contains(&since) {
+        1.0
+    } else if (0.14..0.22).contains(&since) {
+        0.6
+    } else {
+        0.0
+    }
+}
+
+/// Mist: haze that thickens toward the ground, with long soft bands
+/// that drift at different depths and slowly thicken and thin.
+fn draw_mist(c: &mut Canvas, night: bool, drift: f32, t: f32) {
+    let (w, h) = (c.w as f32, c.h as f32);
+    let tint = if night {
+        (150, 160, 190)
+    } else {
+        (238, 240, 244)
+    };
+    // the haze itself, nothing at the top and most at the bottom
+    let rows = c.h * c.sy;
+    for row in 0..rows {
+        let y0 = row as f32 / c.sy as f32;
+        let depth = ((y0 / h - 0.25) / 0.75).max(0.0);
+        if depth > 0.0 {
+            let (y1, alpha) = (y0 + 1.0 / c.sy as f32, 0.20 * depth);
+            fill(c, (0.0, y0, w, y1), tint, alpha, |_, y| y >= y0 && y < y1);
+        }
+    }
+    let depths = [
+        Depth::Far,
+        Depth::Mid,
+        Depth::Near,
+        Depth::Far,
+        Depth::Mid,
+        Depth::Near,
+    ];
+    for (i, depth) in depths.into_iter().enumerate() {
+        let i = i as u32;
+        let len = w * (0.30 + 0.35 * unit(i, 60));
+        let thick = h * (0.10 + 0.10 * unit(i, 61));
+        let track = w + len;
+        let start = (i as f32 + unit(i, 62) * 0.6) / depths.len() as f32 * track;
+        let cx = (start + layer_shift(depth, drift, t)).rem_euclid(track) - len / 2.0;
+        let cy = h * (0.35 + 0.55 * unit(i, 63));
+        // each band breathes on its own slow beat
+        let period = 9.0 + 8.0 * unit(i, 64);
+        let beat = t / period * std::f32::consts::TAU + unit(i, 65) * std::f32::consts::TAU;
+        let alpha = 0.15 * (0.55 + 0.45 * beat.sin());
+        let half = (len - thick) / 2.0;
+        stroke(c, (cx - half, cy), (cx + half, cy), thick, tint, alpha);
+    }
+}
+
 /// Pale cloud drifting across the sky behind everything else: a far
 /// layer and, under heavier skies, a nearer one that moves faster. A
 /// clear sky gets none. `t` is the animation time in seconds.
 pub fn draw_backdrop(c: &mut Canvas, kind: Kind, night: bool, drift: f32, t: f32) {
     if c.w == 0 || c.h == 0 {
+        return;
+    }
+    if kind == Kind::Fog {
+        draw_mist(c, night, drift, t);
         return;
     }
     let layers: &[(Depth, u32)] = match kind {
@@ -513,14 +627,40 @@ fn dim(colour: Rgb, night: bool) -> Rgb {
 /// Draw the icon for `kind` in a box 1.4 `size` wide and `size` tall
 /// whose top-left corner is at (`ox`, `oy`).
 pub fn draw_icon(c: &mut Canvas, kind: Kind, night: bool, ox: f32, oy: f32, size: f32) {
+    draw_icon_live(c, kind, night, ox, oy, size, 0.0);
+}
+
+/// The icon as it is `t` seconds in: the sun turns and glows, the moon's
+/// halo breathes, lightning lights its bolt, and on a canvas fine enough
+/// to show it the clouds bob a little.
+pub fn draw_icon_live(
+    c: &mut Canvas,
+    kind: Kind,
+    night: bool,
+    ox: f32,
+    oy: f32,
+    size: f32,
+    t: f32,
+) {
     let s = size;
+    // a bob of a fraction of a pixel only reads on a scaled canvas
+    let bob = if c.sx > 1 || c.sy > 1 {
+        0.18 * (t * 0.9).sin()
+    } else {
+        0.0
+    };
+    let oy = if matches!(kind, Kind::Sun) {
+        oy
+    } else {
+        oy + bob
+    };
     let at = |ux: f32, uy: f32| (ox + ux * s, oy + uy * s);
     let light = |c: &mut Canvas, ux: f32, uy: f32, r: f32| {
         let (x, y) = at(ux, uy);
         if night {
-            moon(c, x, y, r * s * 1.3);
+            moon(c, x, y, r * s * 1.3, t);
         } else {
-            sun(c, x, y, r * s);
+            sun(c, x, y, r * s, t);
         }
     };
     match kind {
@@ -576,6 +716,11 @@ pub fn draw_icon(c: &mut Canvas, kind: Kind, night: bool, ox: f32, oy: f32, size
         Kind::Thunder => {
             let (x, y) = at(0.7, 0.34);
             cloud(c, x, y, s, dim((96, 100, 116), night));
+            let lit = flash(t);
+            if lit > 0.0 {
+                let (gx, gy) = at(0.68, 0.76);
+                disc(c, gx, gy, 0.32 * s, (255, 244, 190), 0.35 * lit);
+            }
             let bolt = (255, 222, 70);
             let thick = 0.07 * s;
             stroke(c, at(0.76, 0.56), at(0.6, 0.76), thick, bolt, 1.0);
@@ -758,8 +903,9 @@ pub fn draw_fall_layer(c: &mut Canvas, fall: &Fall, t: f32, depth: Depth) {
 }
 
 /// Scatter a fixed pattern of stars over the upper two thirds, slid
-/// `offset` logical pixels to the right and wrapping round.
-pub fn draw_stars(c: &mut Canvas, offset: f32) {
+/// `offset` logical pixels to the right and wrapping round, twinkling
+/// as they are `t` seconds in.
+pub fn draw_stars(c: &mut Canvas, offset: f32, t: f32) {
     let whole = offset.floor();
     let part = offset - whole;
     let (w, scaled) = (c.w as i64, c.sx > 1 || c.sy > 1);
@@ -769,7 +915,9 @@ pub fn draw_stars(c: &mut Canvas, offset: f32) {
             let from = (x as i64 - whole as i64).rem_euclid(w) as u32;
             let hash = from.wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663);
             if hash.is_multiple_of(61) {
-                let alpha = 0.35 + (hash % 7) as f32 * 0.08;
+                // each star twinkles on its own beat and never goes out
+                let beat = t * (1.5 + (hash % 5) as f32 * 0.4) + (hash % 13) as f32;
+                let alpha = (0.35 + (hash % 7) as f32 * 0.08) * (0.8 + 0.2 * beat.sin());
                 if scaled {
                     // true pixels can show the part of a pixel it has moved
                     let (sx, sy) = (x as f32 + 0.5 + part, y as f32 + 0.5);
@@ -885,6 +1033,13 @@ impl Canvas {
         let x = col.min(self.w - 1);
         let at = |y: usize| self.get(x, y.min(self.h - 1)).unwrap_or((0, 0, 0));
         mix(at(row * 2), at(row * 2 + 1), 0.5)
+    }
+
+    /// Tint every dot toward `colour`, as a flash of lightning does.
+    pub fn wash(&mut self, colour: Rgb, alpha: f32) {
+        for px in &mut self.px {
+            *px = mix(*px, colour, alpha);
+        }
     }
 
     /// A number that changes when the picture does.
@@ -1303,7 +1458,7 @@ mod tests {
     fn stars_can_slide_and_stay_as_many() {
         let lit = |offset: f32| {
             let mut c = Canvas::new(60, 12, (0, 0, 0));
-            draw_stars(&mut c, offset);
+            draw_stars(&mut c, offset, 0.0);
             c
         };
         let count = |c: &Canvas| c.px.iter().filter(|p| p.0 > 0).count() as i32;
@@ -1325,6 +1480,119 @@ mod tests {
         assert!(brightest(&layer(Depth::Far, 0.3)) < brightest(&layer(Depth::Near, 0.3)));
         let moved = |depth: Depth| differing(&layer(depth, 0.0), &layer(depth, 0.05));
         assert!(moved(Depth::Far) < moved(Depth::Near));
+    }
+
+    fn mist(drift: f32, t: f32) -> Canvas {
+        let (top, bottom) = sky(Kind::Fog, Phase::Day);
+        let mut c = Canvas::gradient(120, 16, top, bottom);
+        draw_backdrop(&mut c, Kind::Fog, false, drift, t);
+        c
+    }
+
+    #[test]
+    fn mist_lies_in_bands_that_drift_and_breathe() {
+        let (top, bottom) = sky(Kind::Fog, Phase::Day);
+        let bare = Canvas::gradient(120, 16, top, bottom);
+        assert!(differing(&bare, &mist(1.0, 0.0)) > 200);
+        // it drifts with the wind
+        assert!(differing(&mist(1.0, 0.0), &mist(1.0, 6.0)) > 0);
+        // and with no wind at all it still thickens and thins
+        assert!(differing(&mist(0.0, 0.0), &mist(0.0, 5.0)) > 0);
+        assert_eq!(differing(&mist(1.0, 2.5), &mist(1.0, 2.5)), 0);
+    }
+
+    #[test]
+    fn mist_is_thicker_near_the_ground() {
+        let (top, bottom) = sky(Kind::Fog, Phase::Day);
+        let bare = Canvas::gradient(120, 16, top, bottom);
+        let misty = mist(1.0, 0.0);
+        let lift = |rows: std::ops::Range<usize>| -> i32 {
+            rows.flat_map(|y| (0..120).map(move |x| (x, y)))
+                .map(|(x, y)| misty.get(x, y).unwrap().0 as i32 - bare.get(x, y).unwrap().0 as i32)
+                .sum()
+        };
+        assert!(
+            lift(11..16) > lift(0..5),
+            "{} vs {}",
+            lift(11..16),
+            lift(0..5)
+        );
+    }
+
+    #[test]
+    fn stars_twinkle_where_they_are() {
+        let at = |t: f32| {
+            let mut c = Canvas::new(60, 12, (0, 0, 0));
+            draw_stars(&mut c, 0.0, t);
+            c
+        };
+        let (a, b) = (at(0.0), at(1.3));
+        let lit = |c: &Canvas| -> Vec<bool> { c.px.iter().map(|p| p.0 > 0).collect() };
+        // the same stars, at different brightness
+        assert_eq!(lit(&a), lit(&b));
+        assert!(differing(&a, &b) > 0);
+        // none ever goes out
+        for t in [0.0, 0.7, 1.9, 3.3, 8.1] {
+            assert_eq!(lit(&at(t)), lit(&a), "at {t}");
+        }
+    }
+
+    #[test]
+    fn the_sun_turns_and_the_other_icons_hold_still_at_low_resolution() {
+        let frame = |kind: Kind, night: bool, t: f32| {
+            let mut c = Canvas::new(24, 16, (1, 2, 3));
+            draw_icon_live(&mut c, kind, night, 0.0, 0.0, 16.0, t);
+            c
+        };
+        assert!(differing(&frame(Kind::Sun, false, 0.0), &frame(Kind::Sun, false, 2.0)) > 0);
+        // a still icon is what draw_icon gives
+        let mut still = Canvas::new(24, 16, (1, 2, 3));
+        draw_icon(&mut still, Kind::Sun, false, 0.0, 0.0, 16.0);
+        assert_eq!(differing(&still, &frame(Kind::Sun, false, 0.0)), 0);
+        for kind in [Kind::Cloud, Kind::Rain, Kind::Fog] {
+            let moved = differing(&frame(kind, false, 0.0), &frame(kind, false, 2.0));
+            assert_eq!(moved, 0, "{kind:?} moved at half-block size");
+        }
+    }
+
+    #[test]
+    fn lightning_comes_in_brief_double_flashes() {
+        let steps = 20_000;
+        let strengths: Vec<f32> = (0..steps).map(|i| flash(i as f32 * 0.01)).collect();
+        assert!(strengths.iter().all(|s| (0.0..=1.0).contains(s)));
+        let lit = strengths.iter().filter(|s| **s > 0.0).count();
+        // there, but rare: a few percent of the time
+        assert!(lit > 0 && lit * 100 < steps * 6, "lit {lit} of {steps}");
+        // flashes begin more than once, and not on a fixed beat
+        let starts: Vec<usize> = (1..steps)
+            .filter(|&i| strengths[i] > 0.0 && strengths[i - 1] == 0.0)
+            .collect();
+        assert!(starts.len() >= 10, "{}", starts.len());
+        let gaps: std::collections::HashSet<usize> =
+            starts.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.len() > 3, "{gaps:?}");
+        assert_eq!(flash(12.34), flash(12.34));
+    }
+
+    #[test]
+    fn a_wash_tints_the_whole_canvas() {
+        let mut c = Canvas::new(4, 4, (100, 100, 100));
+        c.wash((255, 255, 255), 0.2);
+        assert_eq!(c.get(0, 0), Some((131, 131, 131)));
+        assert_eq!(c.get(3, 3), Some((131, 131, 131)));
+    }
+
+    #[test]
+    fn a_glow_fades_outward_with_no_edge() {
+        let mut c = Canvas::scaled(40, 40, (4, 4), (0, 0, 0));
+        glow(&mut c, 20.0, 20.0, 15.0, (255, 255, 255), 0.5);
+        let along: Vec<u8> = (20..36).map(|x| c.get(x, 20).unwrap().0).collect();
+        // brightest in the middle, dimmer at every step out, dark at the rim
+        assert!(along.windows(2).all(|w| w[0] >= w[1]), "{along:?}");
+        assert!(along[0] > 100 && *along.last().unwrap() == 0, "{along:?}");
+        // and no step big enough to see as a ring
+        let jump = along.windows(2).map(|w| w[0] - w[1]).max().unwrap();
+        assert!(jump <= 20, "{along:?}");
     }
 
     const ALL: [Kind; 7] = [

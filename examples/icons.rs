@@ -27,7 +27,7 @@ fn main() {
             let mut c = Canvas::gradient(cw, ch, top, bottom);
             let night = phase == Phase::Night;
             if night && matches!(kind, Kind::Sun | Kind::PartCloud) {
-                gfx::draw_stars(&mut c, 0.0);
+                gfx::draw_stars(&mut c, 0.0, 0.0);
             }
             gfx::draw_icon(&mut c, kind, night, 2.0, 1.0, 14.0);
             let ink = gfx::ink_for(c.cell_colour(26, 3));
