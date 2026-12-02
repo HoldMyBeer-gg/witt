@@ -1005,3 +1005,45 @@ async fn a_narrow_window_has_no_room_for_the_menu() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn the_menu_stands_clear_of_the_place_box() {
+    local(async {
+        let app = radar_app(140, 52, Ok(rain_patch()));
+        let text = screen_text(&app);
+        let row: Vec<char> = text.lines().nth(2).unwrap().chars().collect();
+        let edge = row
+            .iter()
+            .position(|c| *c == '▕')
+            .expect("no place box edge");
+        let first = row.iter().position(|c| *c == '✓').expect("no switch");
+        assert!(
+            first >= edge + 3,
+            "the first switch is {} cells from the box",
+            first - edge
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn day_card_icons_leave_a_margin_under_the_top_edge() {
+    local(async {
+        use ratatui::style::Color;
+        let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
+        let text = screen_text(&app);
+        // the date is on the first row inside each card, level with the
+        // top of the icon
+        let y = text.lines().position(|l| l.contains("Mon 11/30")).unwrap() as u16;
+        let inside = Color::Rgb(28, 32, 44);
+        for x in 2..13 {
+            let cell = &app.buffer()[(x, y)];
+            // the upper half of the cell is the top row of the icon's dots
+            assert_eq!(cell.fg, inside, "the icon touches the top at column {x}");
+        }
+        // and the icon is still there below
+        let drawn = (2..13).any(|x| app.buffer()[(x, y + 1)].fg != inside);
+        assert!(drawn, "no icon under the margin");
+    })
+    .await;
+}

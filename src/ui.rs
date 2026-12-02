@@ -60,11 +60,15 @@ Input {
 /* The menu: a row of switches beside the place box. Each one adds or
    removes a feature by putting a class on the screen. */
 Menu {
-    width: 72;
+    width: 75;
     height: 3;
     layout-direction: vertical;
 }
 MenuGap { height: 1; }
+MenuPad {
+    width: 3;
+    height: 1;
+}
 MenuRow {
     height: 1;
     layout-direction: horizontal;
@@ -487,9 +491,14 @@ impl Widget for WeatherScreen {
                             Node::Group("MenuGap", Vec::new()),
                             Node::Group(
                                 "MenuRow",
-                                FEATURES
-                                    .iter()
-                                    .map(|&(label, feature)| Node::Toggle(label, feature))
+                                // a little air between the place box and
+                                // the first switch
+                                std::iter::once(Node::Group("MenuPad", Vec::new()))
+                                    .chain(
+                                        FEATURES
+                                            .iter()
+                                            .map(|&(label, feature)| Node::Toggle(label, feature)),
+                                    )
                                     .collect(),
                             ),
                         ],
@@ -1643,9 +1652,10 @@ fn paint_cards(pen: &mut Pen, report: &Report) {
             &mut icon,
             weather::kind_for(day.code()),
             false,
-            0.0,
-            0.0,
-            8.0,
+            0.6,
+            // one dot of margin under the card's top edge
+            1.0,
+            7.0,
         );
         pen.picture(i, &icon, x + 1, top + 1);
 
