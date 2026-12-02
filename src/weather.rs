@@ -44,6 +44,9 @@ pub struct Report {
     /// Rough local time of the observation, in minutes after midnight,
     /// worked out from the longitude.
     pub local_minute: Option<u32>,
+    /// Minutes to add to UTC for the time on the wall there. Exact when
+    /// the source says; otherwise worked out from the longitude.
+    pub utc_offset_min: Option<i32>,
     /// Which service the forecast came from.
     pub source: String,
 }
@@ -177,6 +180,7 @@ pub fn parse(json: &str) -> Result<Report, String> {
         now,
         days,
         local_minute: local_minute(cur, area),
+        utc_offset_min: solar_offset(area),
         source: WTTR.to_string(),
     })
 }
@@ -201,8 +205,26 @@ pub fn clock_minutes(s: &str) -> Option<u32> {
 /// longitude moves it to rough local time, with no time zone table.
 fn local_minute(cur: &Value, area: &Value) -> Option<u32> {
     let utc = clock_minutes(text(cur, "observation_time").ok()?)? as i64;
+    Some((utc + solar_offset(area)? as i64).rem_euclid(1440) as u32)
+}
+
+/// The sun's lead on UTC at a place, four minutes for each degree east.
+fn solar_offset(area: &Value) -> Option<i32> {
     let lon: f64 = number(area, "longitude").ok()?;
-    Some((utc + (lon * 4.0).round() as i64).rem_euclid(1440) as u32)
+    Some((lon * 4.0).round() as i32)
+}
+
+/// Minutes after midnight UTC for a time in seconds since 1970.
+pub fn utc_minute_of(epoch_secs: i64) -> u32 {
+    (epoch_secs.rem_euclid(86_400) / 60) as u32
+}
+
+/// Minutes after midnight UTC right now.
+pub fn utc_minute_now() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| utc_minute_of(d.as_secs() as i64))
+        .unwrap_or(0)
 }
 
 /// Weekday name for an ISO date, for example "Mon".
@@ -312,6 +334,16 @@ pub fn is_night(minute: u32, sunrise: &str, sunset: &str) -> bool {
 }
 
 impl Report {
+    /// The report with its time of day taken from the clock: `utc_minute`
+    /// minutes after midnight UTC. A source's own reading can be an hour
+    /// or two old, which would leave the sun up after dark.
+    pub fn at_utc_minute(mut self, utc_minute: u32) -> Self {
+        if let Some(offset) = self.utc_offset_min {
+            self.local_minute = Some((utc_minute as i32 + offset).rem_euclid(1440) as u32);
+        }
+        self
+    }
+
     /// The next `n` three-hour slots, starting with the one in progress,
     /// each with the index of its day.
     pub fn upcoming(&self, n: usize) -> Vec<(usize, &Hour)> {
@@ -401,7 +433,7 @@ pub fn get_any(url: &str) -> Result<String, String> {
 }
 
 fn fetch_wttr(place: &str) -> Result<Report, String> {
-    parse(&get(&url_for(place))?)
+    Ok(parse(&get(&url_for(place))?)?.at_utc_minute(utc_minute_now()))
 }
 
 /// A named way of getting a forecast for a typed place.
@@ -690,5 +722,34 @@ mod tests {
         // with no sun times to go by, fall back on the hour
         assert!(is_night(22 * 60, "", ""));
         assert!(!is_night(13 * 60, "", ""));
+    }
+
+    #[test]
+    fn the_time_of_day_comes_from_the_clock_not_from_a_stale_reading() {
+        // the fixture was observed in the early evening, Seattle time
+        let report = parse(SEATTLE).unwrap();
+        assert_eq!(report.local_minute, Some(1221));
+        let offset = report.utc_offset_min.expect("no offset for Seattle");
+        // Seattle is about eight hours behind UTC by the sun
+        assert!((-500..=-470).contains(&offset), "{offset}");
+
+        // three in the morning UTC is early evening there, whatever the
+        // reading says
+        let later = report.clone().at_utc_minute(3 * 60);
+        assert_eq!(
+            later.local_minute,
+            Some((3 * 60 + offset).rem_euclid(1440) as u32)
+        );
+        // and it wraps past midnight
+        let wrapped = report.at_utc_minute(60);
+        assert!(wrapped.local_minute.unwrap() > 16 * 60);
+    }
+
+    #[test]
+    fn minutes_of_the_day_are_read_off_the_epoch() {
+        assert_eq!(utc_minute_of(0), 0);
+        assert_eq!(utc_minute_of(3_600 * 5 + 60 * 7 + 59), 5 * 60 + 7);
+        // 2026-12-01 17:45 UTC
+        assert_eq!(utc_minute_of(1_796_147_100), 17 * 60 + 45);
     }
 }

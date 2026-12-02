@@ -276,6 +276,7 @@ pub fn parse(hourly_json: &str, spot: &Spot, now_epoch: i64) -> Result<Report, S
         now,
         days,
         local_minute: Some(local as u32),
+        utc_offset_min: Some(first.offset_min),
         source: NAME.to_string(),
     })
 }

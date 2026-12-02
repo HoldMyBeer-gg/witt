@@ -3,7 +3,11 @@ fn main() {
     let place = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     match weather_tui::weather::fetch(&place) {
         Ok(r) => {
-            println!("{} via {}", r.place, r.source);
+            let clock = r
+                .local_minute
+                .map(|m| format!("{:02}:{:02}", m / 60, m % 60))
+                .unwrap_or_else(|| "unknown".into());
+            println!("{} via {}, local time about {clock}", r.place, r.source);
             println!(
                 "{}°F feels {}°F, {}, wind {} {} mph, humidity {}%",
                 r.now.temp_f,
