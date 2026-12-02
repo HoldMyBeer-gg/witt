@@ -805,6 +805,91 @@ pub fn draw_sun_arc(c: &mut Canvas, frac: Option<f32>) {
     }
 }
 
+/// The colour for a radar echo of `dbz`, on the usual scale: blue and
+/// green for light rain, yellow and orange for heavy, red for a
+/// downpour, magenta for hail. Echoes under 8 dBZ are not drawn.
+pub fn dbz_colour(dbz: f32) -> Option<Rgb> {
+    const STOPS: [(f32, Rgb); 8] = [
+        (8.0, (70, 110, 170)),
+        (18.0, (60, 150, 190)),
+        (25.0, (40, 190, 70)),
+        (33.0, (20, 140, 40)),
+        (40.0, (245, 225, 50)),
+        (48.0, (245, 150, 35)),
+        (56.0, (225, 45, 40)),
+        (68.0, (215, 60, 200)),
+    ];
+    if dbz < STOPS[0].0 {
+        return None;
+    }
+    for pair in STOPS.windows(2) {
+        let ((lo, a), (hi, b)) = (pair[0], pair[1]);
+        if dbz <= hi {
+            return Some(mix(a, b, (dbz - lo) / (hi - lo)));
+        }
+    }
+    Some(STOPS[STOPS.len() - 1].1)
+}
+
+/// Km across one logical pixel when `radius_km` reaches from the middle
+/// of the canvas to its nearer edge.
+fn km_per_pixel(c: &Canvas, radius_km: f32) -> f32 {
+    2.0 * radius_km / (c.w.min(c.h).max(1) as f32)
+}
+
+/// Paint a radar sweep. `centre` is how far east and north of the radar
+/// the middle of the canvas is, in km, and `radius_km` is how far the
+/// view reaches from there to the nearer edge. North is up and a km is
+/// the same length both ways.
+pub fn draw_radar(c: &mut Canvas, polar: &crate::radar::Polar, centre: (f32, f32), radius_km: f32) {
+    if c.w == 0 || c.h == 0 || radius_km <= 0.0 {
+        return;
+    }
+    let kpp = km_per_pixel(c, radius_km);
+    let (sx, sy) = (c.sx as f32, c.sy as f32);
+    let (mid_x, mid_y) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
+    let row = c.w * c.sx;
+    for py in 0..c.h * c.sy {
+        let north = centre.1 - ((py as f32 + 0.5) / sy - mid_y) * kpp;
+        for px in 0..row {
+            let east = centre.0 + ((px as f32 + 0.5) / sx - mid_x) * kpp;
+            let range = (east * east + north * north).sqrt();
+            let bearing = east.atan2(north).to_degrees();
+            if let Some(colour) = polar.at(bearing, range).and_then(dbz_colour) {
+                let i = py * row + px;
+                c.px[i] = mix(c.px[i], colour, 0.9);
+            }
+        }
+    }
+}
+
+/// Faint rings round the middle of the canvas every `every_km`, out to
+/// the corners, so distance can be read off a radar picture.
+pub fn draw_rings(c: &mut Canvas, radius_km: f32, every_km: f32) {
+    if c.w == 0 || c.h == 0 || radius_km <= 0.0 || every_km <= 0.0 {
+        return;
+    }
+    let kpp = km_per_pixel(c, radius_km);
+    let (sx, sy) = (c.sx as f32, c.sy as f32);
+    let (mid_x, mid_y) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
+    let row = c.w * c.sx;
+    // about a third of a logical pixel thick, and never thinner than one
+    // real dot, or a coarse canvas would miss it between dots
+    let half = (0.17 * kpp).max(0.55 * kpp / sx.min(sy));
+    for py in 0..c.h * c.sy {
+        let dy = ((py as f32 + 0.5) / sy - mid_y) * kpp;
+        for px in 0..row {
+            let dx = ((px as f32 + 0.5) / sx - mid_x) * kpp;
+            let range = (dx * dx + dy * dy).sqrt();
+            let nearest = (range / every_km).round() * every_km;
+            if nearest > 0.0 && (range - nearest).abs() <= half {
+                let i = py * row + px;
+                c.px[i] = mix(c.px[i], (150, 165, 200), 0.28);
+            }
+        }
+    }
+}
+
 /// Rain or snow coming down across the sky.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fall {
@@ -1593,6 +1678,112 @@ mod tests {
         // and no step big enough to see as a ring
         let jump = along.windows(2).map(|w| w[0] - w[1]).max().unwrap();
         assert!(jump <= 20, "{along:?}");
+    }
+
+    #[test]
+    fn echoes_run_from_cool_colours_to_hot_ones() {
+        assert_eq!(dbz_colour(2.0), None);
+        assert_eq!(dbz_colour(7.9), None);
+        let (r, g, b) = dbz_colour(22.0).unwrap();
+        assert!(g > r && g > b, "light rain should be green: {r} {g} {b}");
+        let (r, g, b) = dbz_colour(40.0).unwrap();
+        assert!(
+            r > 200 && g > 150 && b < 120,
+            "heavy rain should be yellow: {r} {g} {b}"
+        );
+        let (r, g, b) = dbz_colour(55.0).unwrap();
+        assert!(
+            r > 200 && g < 110 && b < 110,
+            "a downpour should be red: {r} {g} {b}"
+        );
+        let (r, _, b) = dbz_colour(70.0).unwrap();
+        assert!(r > 180 && b > 150, "hail should be magenta");
+        // nothing past the top of the scale goes dark
+        assert!(dbz_colour(95.0).is_some());
+    }
+
+    fn one_cell(bearing: f32, range_km: f32) -> crate::radar::Polar {
+        let mut p = crate::radar::Polar::empty("KTST", 40.0, -100.0, 0.0, 1.0, 200);
+        // a block of strong echo a few km across
+        for ray in -6..=6i32 {
+            for gate in -3..=3i32 {
+                let r = ((bearing * 2.0) as i32 + ray).rem_euclid(720) as usize;
+                p.set(r, (range_km as i32 + gate) as usize, 50.0);
+            }
+        }
+        p
+    }
+
+    fn hot(c: &Canvas) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for y in 0..c.height() {
+            for x in 0..c.width() {
+                if c.get(x, y).is_some_and(|p| p.0 > 180 && p.2 < 120) {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn an_echo_east_of_the_radar_is_drawn_to_the_right() {
+        let mut c = Canvas::new(80, 80, (8, 10, 16));
+        draw_radar(&mut c, &one_cell(90.0, 50.0), (0.0, 0.0), 100.0);
+        let cells = hot(&c);
+        assert!(!cells.is_empty());
+        // 50 km east on a view 100 km to each edge: three quarters across
+        let (x, y) = cells[cells.len() / 2];
+        assert!((58..=62).contains(&x) && (38..=42).contains(&y), "{x},{y}");
+
+        // north is up
+        let mut c = Canvas::new(80, 80, (8, 10, 16));
+        draw_radar(&mut c, &one_cell(0.0, 50.0), (0.0, 0.0), 100.0);
+        let cells = hot(&c);
+        let (x, y) = cells[cells.len() / 2];
+        assert!((38..=42).contains(&x) && (18..=22).contains(&y), "{x},{y}");
+    }
+
+    #[test]
+    fn the_view_can_be_centred_away_from_the_radar() {
+        // looking from 50 km east of the radar, an echo there is dead centre
+        let mut c = Canvas::new(80, 80, (8, 10, 16));
+        draw_radar(&mut c, &one_cell(90.0, 50.0), (50.0, 0.0), 100.0);
+        let cells = hot(&c);
+        let (x, y) = cells[cells.len() / 2];
+        assert!((38..=42).contains(&x) && (38..=42).contains(&y), "{x},{y}");
+    }
+
+    #[test]
+    fn a_finer_canvas_draws_the_same_echo_in_the_same_place() {
+        let mut c = Canvas::scaled(80, 80, (5, 5), (8, 10, 16));
+        draw_radar(&mut c, &one_cell(90.0, 50.0), (0.0, 0.0), 100.0);
+        let cells = hot(&c);
+        let (x, y) = cells[cells.len() / 2];
+        assert!((58..=62).contains(&x) && (38..=42).contains(&y), "{x},{y}");
+    }
+
+    #[test]
+    fn a_wide_view_keeps_km_square() {
+        // twice as wide as tall: the same echo still sits 50 km right of
+        // centre, which is a quarter of the way from centre to the edge
+        let mut c = Canvas::new(160, 80, (8, 10, 16));
+        draw_radar(&mut c, &one_cell(90.0, 50.0), (0.0, 0.0), 100.0);
+        let cells = hot(&c);
+        let (x, y) = cells[cells.len() / 2];
+        assert!((98..=102).contains(&x) && (38..=42).contains(&y), "{x},{y}");
+    }
+
+    #[test]
+    fn range_rings_mark_out_the_distance() {
+        let mut c = Canvas::new(80, 80, (8, 10, 16));
+        draw_rings(&mut c, 100.0, 50.0);
+        // a ring 50 km out crosses the row through the centre at a quarter
+        // and three quarters of the way across
+        let lit = |x: usize| c.get(x, 40) != Some((8, 10, 16));
+        assert!(lit(20) || lit(19) || lit(21));
+        assert!(lit(60) || lit(59) || lit(61));
+        assert!(!lit(30) && !lit(50));
     }
 
     const ALL: [Kind; 7] = [

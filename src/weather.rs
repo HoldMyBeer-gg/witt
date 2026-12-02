@@ -421,6 +421,18 @@ fn curl(url: &str, fail_on_error_status: bool) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Download a file as bytes. An error status is a failure.
+pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let out = std::process::Command::new("curl")
+        .args(["-sS", "-f", "-m", "60", "-A", "witt/0.1", url])
+        .output()
+        .map_err(|e| format!("could not run curl: {e}"))?;
+    if !out.status.success() {
+        return Err(brief(&String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(out.stdout)
+}
+
 /// Download a page. An error status from the server is a failure.
 pub fn get(url: &str) -> Result<String, String> {
     curl(url, true)

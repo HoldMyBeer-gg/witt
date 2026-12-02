@@ -16,3 +16,5 @@ crossterm = "0.29.0"
 tokio = { version = "1", features = ["rt", "macros", "time"] }
 serde_json = "1"
 anyhow = "1"
+nexrad-model = "1.0.0"
+nexrad-data = { version = "1.0.0", default-features = false, features = ["model"] }
