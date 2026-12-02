@@ -54,6 +54,39 @@ pub fn find(place: &str) -> Result<Spot, String> {
     parse(&crate::weather::get(&url_for(place))?, place)
 }
 
+/// Places already looked up, so a refresh does not ask again and a
+/// place keeps one name for as long as the app runs.
+#[derive(Default)]
+pub struct Book {
+    found: std::sync::Mutex<std::collections::HashMap<String, Spot>>,
+}
+
+impl Book {
+    /// The spot for `place`: remembered if it was found before,
+    /// otherwise from `lookup`, which gets a second try if it fails.
+    pub fn find_with(
+        &self,
+        place: &str,
+        lookup: impl Fn(&str) -> Result<Spot, String>,
+    ) -> Result<Spot, String> {
+        let key = place.trim().to_lowercase();
+        if let Some(spot) = self.found.lock().ok().and_then(|f| f.get(&key).cloned()) {
+            return Ok(spot);
+        }
+        let spot = lookup(place).or_else(|_| lookup(place))?;
+        if let Ok(mut found) = self.found.lock() {
+            found.insert(key, spot.clone());
+        }
+        Ok(spot)
+    }
+}
+
+/// Look a place up, remembering the answer for the rest of the run.
+pub fn find_once(place: &str) -> Result<Spot, String> {
+    static BOOK: std::sync::OnceLock<Book> = std::sync::OnceLock::new();
+    BOOK.get_or_init(Book::default).find_with(place, find)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +114,34 @@ mod tests {
         assert!(!url.contains("countryCode"), "{url}");
         // a bare five digit code is a US zip
         assert!(url_for("98101").contains("name=98101&countryCode=US"));
+    }
+
+    #[test]
+    fn a_place_found_once_is_remembered_and_a_failure_is_tried_again() {
+        use std::cell::Cell;
+        let book = Book::default();
+        let calls = Cell::new(0);
+        let spot = Spot {
+            label: "Seattle, Washington".into(),
+            lat: 47.6,
+            lon: -122.3,
+        };
+        let down = |_: &str| {
+            calls.set(calls.get() + 1);
+            Err("timed out".to_string())
+        };
+        // a failed lookup gets a second try straight away, then gives up
+        assert!(book.find_with("Seattle", down).is_err());
+        assert_eq!(calls.get(), 2);
+        // and is not remembered as a failure
+        let up = |_: &str| {
+            calls.set(calls.get() + 1);
+            Ok(spot.clone())
+        };
+        assert_eq!(book.find_with("Seattle", up).unwrap(), spot);
+        assert_eq!(calls.get(), 3);
+        // found once, it is not asked for again, however it is typed
+        assert_eq!(book.find_with(" seattle ", up).unwrap(), spot);
+        assert_eq!(calls.get(), 3);
     }
 }

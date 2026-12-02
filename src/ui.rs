@@ -601,20 +601,14 @@ impl Widget for Panel {
                 if let Some(today) = report.days.first() {
                     paint_today(&mut pen, today);
                 }
-                let note = self.note.get_untracked();
-                let via = if note.is_empty() {
-                    format!("via {}", report.source)
-                } else {
-                    format!("via {}, {note}", report.source)
-                };
-                let x = area.width.saturating_sub(via.chars().count() as u16 + 1);
-                if x > 8 && !report.source.is_empty() {
-                    pen.put(x, 1, &via, base.add_modifier(Modifier::DIM));
-                }
+                paint_source(&mut pen, &report, &self.note.get_untracked(), 1);
             }
             Part::Cards => paint_cards(&mut pen, &report),
             Part::DayLines => paint_day_lines(&mut pen, &report),
-            Part::Hours => paint_hours(&mut pen, &report),
+            Part::Hours => {
+                paint_hours(&mut pen, &report);
+                paint_source(&mut pen, &report, &self.note.get_untracked(), 0);
+            }
             Part::Wind => paint_wind(&mut pen, &report),
             Part::Humidity => paint_humidity(&mut pen, &report),
             Part::Sun => paint_sun(&mut pen, &report),
@@ -958,6 +952,28 @@ fn tile(pen: &mut Pen, title: &str) -> Option<(u16, u16, u16, u16)> {
     }
     pen.put(3, 2, title, on_card().add_modifier(Modifier::DIM));
     Some((3, 3, w - 4, h - 3))
+}
+
+/// Which service the forecast came from, and a word about the last
+/// refresh if there is one, at the right end of `row`, the panel's
+/// title row.
+fn paint_source(pen: &mut Pen, report: &Report, note: &str, row: u16) {
+    if report.source.is_empty() {
+        return;
+    }
+    let via = if note.is_empty() {
+        format!("via {}", report.source)
+    } else {
+        format!("via {}, {note}", report.source)
+    };
+    let x = pen
+        .area
+        .width
+        .saturating_sub(via.chars().count() as u16 + 1);
+    if x > 12 {
+        let dim = pen.base.add_modifier(Modifier::DIM);
+        pen.put(x, row, &via, dim);
+    }
 }
 
 const HOUR_CARD_W: u16 = 12;

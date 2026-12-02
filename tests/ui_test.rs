@@ -663,6 +663,8 @@ async fn a_big_window_gets_the_dashboard() {
         }
         // highs and lows: three day cards, plus the two days in the column
         assert_eq!(text.matches("° / ").count(), 5, "{text}");
+        // and it says where the forecast came from
+        assert!(text.contains("via wttr.in"), "{text}");
         // the compact screen's curve is not
         assert!(!has_braille(&text), "{text}");
     })

@@ -431,7 +431,7 @@ pub fn fetch(place: &str) -> Result<Report, String> {
     let spot = if place.trim().is_empty() {
         None
     } else {
-        crate::geo::find(place).ok()
+        crate::geo::find_once(place).ok()
     };
     let nws = |typed: &str| match &spot {
         Some(spot) => crate::nws::fetch_at(spot),
