@@ -924,13 +924,16 @@ async fn a_tall_dashboard_has_a_radar_tile() {
 }
 
 #[tokio::test]
-async fn a_shorter_dashboard_leaves_the_radar_tile_out() {
+async fn a_shorter_dashboard_keeps_a_smaller_radar_tile() {
     local(async {
-        let mut app = radar_app(140, 44, Ok(rain_patch()));
-        app.pilot().settle().await;
-        let text = screen_text(&app);
-        assert!(text.contains("Dewpoint"), "{text}");
-        assert!(!text.contains("KTST"), "{text}");
+        // every height the dashboard shows at, down to its shortest
+        for rows in [48, 44, 40, 36, 32] {
+            let mut app = radar_app(140, rows, Ok(rain_patch()));
+            let text = wait_for(&mut app, "KTST").await;
+            assert!(text.contains("Dewpoint"), "{rows} rows:\n{text}");
+            // the days ahead keep at least a day under it
+            assert!(text.contains("° / "), "{rows} rows:\n{text}");
+        }
     })
     .await;
 }

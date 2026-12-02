@@ -167,15 +167,19 @@ WeatherScreen.compact Dashboard { display: none; }
 WeatherScreen.compact WeatherView { display: flex; }
 
 /* The right-hand column of the dashboard: a radar tile over the days
-   ahead, when the window is tall enough for both. */
+   ahead. */
 DashRight {
     width: 34;
     layout-direction: vertical;
 }
 Radar { height: 16; }
 Ahead { flex-grow: 1; }
+/* A shorter window gets a shorter radar, so the days keep some rows. */
 @media (max-height: 48) {
-    Dashboard Radar { display: none; }
+    Radar { height: 13; }
+}
+@media (max-height: 39) {
+    Radar { height: 9; }
 }
 
 /* Ctrl+G gives the radar the whole screen. */
