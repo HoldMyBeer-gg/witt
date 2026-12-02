@@ -5,6 +5,7 @@ edition = "2021"
 description = "Weather in the terminal: a pixel-art forecast dashboard built on textual-rs"
 license = "MIT"
 readme = "README.md"
+repository = "https://github.com/HoldMyBeer-gg/witt"
 keywords = ["weather", "tui", "terminal", "forecast", "textual"]
 categories = ["command-line-utilities"]
 
