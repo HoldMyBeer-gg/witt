@@ -189,11 +189,6 @@ pub fn slot_w(width: u16) -> u16 {
     (width.saturating_sub(4) / 8).clamp(5, 28)
 }
 
-/// Columns for each of the three day cards.
-pub fn card_w(width: u16) -> u16 {
-    (width.saturating_sub(6) / 3).min(72)
-}
-
 /// Split `text` over two lines of at most `room` characters, breaking
 /// between words where it can. What still does not fit is cut.
 pub fn wrap2(text: &str, room: usize) -> (String, String) {
@@ -2057,25 +2052,16 @@ mod tests {
     }
 
     #[test]
-    fn slots_and_cards_share_out_the_width() {
+    fn slots_share_out_the_width() {
         assert_eq!(slot_w(60), 7);
         assert_eq!(slot_w(10), 5);
-        assert_eq!(card_w(86), 26);
-        assert_eq!(card_w(0), 0);
-    }
-
-    #[test]
-    fn a_wide_screen_is_filled_not_left_half_empty() {
-        // eight slots and three cards should reach most of the way across
+        // eight slots reach most of the way across a wide screen
         for width in [100u16, 140, 200] {
             let slots = 8 * slot_w(width) + 4;
             assert!(slots * 10 >= width * 9, "{width}: slots end at {slots}");
-            let cards = 3 * card_w(width) + 6;
-            assert!(cards * 10 >= width * 9, "{width}: cards end at {cards}");
         }
-        // but not stretched without limit on a huge one
+        // but are not stretched without limit on a huge one
         assert_eq!(slot_w(400), 28);
-        assert_eq!(card_w(400), 72);
     }
 
     #[test]

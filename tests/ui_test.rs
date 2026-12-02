@@ -348,7 +348,7 @@ async fn a_long_description_wraps_inside_a_narrow_card() {
         for hour in &mut report.days[0].hours {
             hour.desc = "Moderate rain".into();
         }
-        let app = app_with(86, 34, Status::Ready(report));
+        let app = app_with(84, 34, Status::Ready(report));
         let text = screen_text(&app);
         let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
         let (row, col) = lines
@@ -1044,6 +1044,63 @@ async fn day_card_icons_leave_a_margin_under_the_top_edge() {
         // and the icon is still there below
         let drawn = (2..13).any(|x| app.buffer()[(x, y + 1)].fg != inside);
         assert!(drawn, "no icon under the margin");
+    })
+    .await;
+}
+
+/// The columns where card edges sit on the row that holds `needle`.
+fn edges_on_row_with(text: &str, needle: &str) -> (Vec<usize>, Vec<usize>) {
+    let row = text
+        .lines()
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no row with {needle:?} in:\n{text}"));
+    let at = |edge: char| -> Vec<usize> {
+        row.chars()
+            .enumerate()
+            .filter(|(_, c)| *c == edge)
+            .map(|(x, _)| x)
+            .collect()
+    };
+    (at('▎'), at('▕'))
+}
+
+#[tokio::test]
+async fn the_tiles_and_the_day_cards_share_one_set_of_columns() {
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        // widths that do and do not divide by three
+        for cols in [130, 140, 151, 170] {
+            let text = screen_text(&app_with(cols, 44, Status::Ready(report.clone())));
+            let tiles = edges_on_row_with(&text, "Breezy");
+            let cards = edges_on_row_with(&text, "52° / 45°");
+            assert_eq!(tiles.0.len(), 3, "{cols} columns: {:?}", tiles.0);
+            assert_eq!(
+                tiles, cards,
+                "{cols} columns: tiles and cards do not line up"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_compact_day_cards_fill_the_width_in_three_equal_columns() {
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let text = screen_text(&app_with(100, 34, Status::Ready(report)));
+        let (left, right) = edges_on_row_with(&text, "52° / 45°");
+        assert_eq!(left.len(), 3, "{left:?}");
+        // the same width each, give or take the cell a division leaves over
+        let widths: Vec<usize> = left.iter().zip(&right).map(|(l, r)| r - l).collect();
+        assert!(
+            widths.iter().max().unwrap() - widths.iter().min().unwrap() <= 1,
+            "{widths:?}"
+        );
+        assert!(
+            *right.last().unwrap() >= 95,
+            "the cards stop at column {:?}",
+            right.last()
+        );
     })
     .await;
 }

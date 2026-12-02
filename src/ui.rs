@@ -90,7 +90,11 @@ WeatherView {
 }
 Hero { height: 8; }
 Today { height: 11; }
-Cards { height: 8; }
+Cards {
+    height: 8;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+}
 DayLines { height: 4; }
 
 /* Breakpoints, in terminal cells. Five rows go to the header, the place
@@ -124,10 +128,13 @@ Dashboard {
 DashBody { flex-grow: 1; layout-direction: horizontal; }
 DashLeft { flex-grow: 1; layout-direction: vertical; }
 Hours { height: 10; }
-TileRow { height: 9; layout-direction: horizontal; }
-Wind { flex-grow: 1; }
-Humidity { flex-grow: 1; }
-Sun { flex-grow: 1; }
+/* The tiles and the day cards are two rows of one three-column grid,
+   so their edges line up whatever the width. */
+TileRow {
+    height: 9;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+}
 @media (min-width: 110) and (min-height: 32) {
     Dashboard { display: flex; }
     WeatherView { display: none; }
@@ -511,7 +518,10 @@ impl Widget for WeatherScreen {
                 nodes: vec![
                     Node::Panel(Part::Hero),
                     Node::Panel(Part::Today),
-                    Node::Panel(Part::Cards),
+                    Node::Group(
+                        "Cards",
+                        (0..3).map(|i| Node::Panel(Part::DayCard(i))).collect(),
+                    ),
                     Node::Panel(Part::DayLines),
                 ],
                 shared: shared.clone(),
@@ -535,7 +545,10 @@ impl Widget for WeatherScreen {
                                             Node::Panel(Part::Sun),
                                         ],
                                     ),
-                                    Node::Panel(Part::Cards),
+                                    Node::Group(
+                                        "Cards",
+                                        (0..3).map(|i| Node::Panel(Part::DayCard(i))).collect(),
+                                    ),
                                     Node::Panel(Part::DayLines),
                                 ],
                             ),
@@ -761,7 +774,8 @@ enum Part {
     /// failure notes, being the one panel that is always there.
     Hero,
     Today,
-    Cards,
+    /// One day's card, by its place in the forecast.
+    DayCard(usize),
     DayLines,
     /// Dashboard tiles.
     Hours,
@@ -848,7 +862,7 @@ impl Widget for Panel {
         match self.part {
             Part::Hero => "Hero",
             Part::Today => "Today",
-            Part::Cards => "Cards",
+            Part::DayCard(_) => "DayCard",
             Part::DayLines => "DayLines",
             Part::Hours => "Hours",
             Part::Wind => "Wind",
@@ -929,7 +943,7 @@ impl Widget for Panel {
                 }
                 paint_source(&mut pen, &report, &self.note.get_untracked(), 1);
             }
-            Part::Cards => paint_cards(&mut pen, &report),
+            Part::DayCard(index) => paint_day_card(&mut pen, &report, index),
             Part::DayLines => paint_day_lines(&mut pen, &report),
             Part::Hours => {
                 paint_hours(&mut pen, &report);
@@ -1272,7 +1286,6 @@ fn paint_curve(pen: &mut Pen, today: &Day, left: u16, top: u16, slot: u16) {
     }
 }
 
-const CARD_GAP: u16 = 2;
 const CARD_INSIDE: Rgb = (28, 32, 44);
 const CARD_BORDER: Rgb = (92, 102, 134);
 const CARD_INK: Rgb = (230, 233, 240);
@@ -1635,63 +1648,60 @@ fn paint_ahead(pen: &mut Pen, report: &Report) {
     }
 }
 
-/// One bordered card per day, side by side.
-fn paint_cards(pen: &mut Pen, report: &Report) {
-    let top = 1;
-    let w = gfx::card_w(pen.area.width);
+/// One day as a bordered card. The stylesheet sets three of them side
+/// by side on the same columns as the tiles.
+fn paint_day_card(pen: &mut Pen, report: &Report, index: usize) {
+    let Some(day) = report.days.get(index) else {
+        return;
+    };
+    // the same box a tile gets: a cell of margin each side, a row above
+    let (x, top) = (1, 1);
+    let w = pen.area.width.saturating_sub(2);
     let rows = pen.area.height.saturating_sub(top).min(7);
-    if rows < 6 || w < 16 {
+    if rows < 6 || w < 16 || !card_box(pen, x, top, w, rows) {
         return;
     }
     let on_card = on_card();
 
-    for (i, day) in report.days.iter().take(3).enumerate() {
-        let x = 1 + i as u16 * (w + CARD_GAP);
-        if x + w > pen.area.width || top + rows > pen.area.height {
-            return;
-        }
-        card_box(pen, x, top, w, rows);
+    let mut icon = pen.canvas(11, 8, CARD_INSIDE);
+    gfx::draw_icon(
+        &mut icon,
+        weather::kind_for(day.code()),
+        false,
+        0.6,
+        // one dot of margin under the card's top edge
+        1.0,
+        7.0,
+    );
+    pen.picture(0, &icon, x + 1, top + 1);
 
-        let mut icon = pen.canvas(11, 8, CARD_INSIDE);
-        gfx::draw_icon(
-            &mut icon,
-            weather::kind_for(day.code()),
-            false,
-            0.6,
-            // one dot of margin under the card's top edge
-            1.0,
-            7.0,
-        );
-        pen.picture(i, &icon, x + 1, top + 1);
-
-        let tx = x + 13;
-        let room = (w - 14) as usize;
-        let fit = |text: String| text.chars().take(room).collect::<String>();
-        pen.put(
-            tx,
-            top + 1,
-            &fit(day_label(&day.date)),
-            on_card.add_modifier(Modifier::BOLD),
-        );
-        pen.put(
-            tx,
-            top + 2,
-            &fit(format!("{}° / {}°", day.max_f, day.min_f)),
-            on_card.fg(rgb(gfx::temp_colour(day.max_f))),
-        );
-        pen.put(
-            tx,
-            top + 3,
-            &fit(format!("rain {}%", day.rain_pct())),
-            on_card.fg(rgb(RAIN)),
-        );
-        if rows >= 7 {
-            let (first, second) = gfx::wrap2(day.desc(), room);
-            pen.put(tx, top + 4, &first, on_card);
-            pen.put(tx, top + 5, &second, on_card);
-        } else {
-            pen.put(tx, top + 4, &fit(day.desc().to_string()), on_card);
-        }
+    let tx = x + 13;
+    let room = (w - 14) as usize;
+    let fit = |text: String| text.chars().take(room).collect::<String>();
+    pen.put(
+        tx,
+        top + 1,
+        &fit(day_label(&day.date)),
+        on_card.add_modifier(Modifier::BOLD),
+    );
+    pen.put(
+        tx,
+        top + 2,
+        &fit(format!("{}° / {}°", day.max_f, day.min_f)),
+        on_card.fg(rgb(gfx::temp_colour(day.max_f))),
+    );
+    pen.put(
+        tx,
+        top + 3,
+        &fit(format!("rain {}%", day.rain_pct())),
+        on_card.fg(rgb(RAIN)),
+    );
+    if rows >= 7 {
+        let (first, second) = gfx::wrap2(day.desc(), room);
+        pen.put(tx, top + 4, &first, on_card);
+        pen.put(tx, top + 5, &second, on_card);
+    } else {
+        pen.put(tx, top + 4, &fit(day.desc().to_string()), on_card);
     }
 }
 
