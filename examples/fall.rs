@@ -1,7 +1,7 @@
 //! Writes a few frames of falling rain and snow to a PPM, to look at.
 use std::io::Write;
-use weather_tui::gfx::{self, Canvas, Fall, Phase};
-use weather_tui::weather::Kind;
+use witt::gfx::{self, Canvas, Fall, Phase};
+use witt::weather::Kind;
 
 fn main() {
     let out = std::env::args().nth(1).expect("usage: fall OUT.ppm");

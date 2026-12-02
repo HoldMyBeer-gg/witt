@@ -2,7 +2,7 @@
 //! a script can turn it into a picture.
 use ratatui::style::{Color, Modifier};
 use textual_rs::TestApp;
-use weather_tui::ui::{Status, WeatherScreen, CSS};
+use witt::ui::{Status, WeatherScreen, CSS};
 
 fn hex(c: Color) -> String {
     match c {
@@ -14,7 +14,7 @@ fn hex(c: Color) -> String {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let place = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
-    let status = match weather_tui::weather::fetch(&place) {
+    let status = match witt::weather::fetch(&place) {
         Ok(report) => Status::Ready(report),
         Err(why) => Status::Failed(why),
     };

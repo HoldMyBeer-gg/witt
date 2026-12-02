@@ -1,8 +1,8 @@
 //! Writes every icon, by day and by night, to a PPM image for checking
 //! the shapes outside a terminal: cargo run --example icons -- out.ppm
 
-use weather_tui::gfx::{self, Canvas, Phase};
-use weather_tui::weather::Kind;
+use witt::gfx::{self, Canvas, Phase};
+use witt::weather::Kind;
 
 fn main() {
     let path = std::env::args()

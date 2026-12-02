@@ -1,8 +1,8 @@
 use textual_rs::App;
-use weather_tui::ui::{WeatherScreen, CSS};
+use witt::ui::{WeatherScreen, CSS};
 
 const HELP: &str = "\
-weather-tui [place]
+witt [place]
 
   place     a US zip code or a city name; leave it out to go by your IP address
   --still   start with the falling rain and snow switched off

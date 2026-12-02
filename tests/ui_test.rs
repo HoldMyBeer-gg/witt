@@ -1,8 +1,8 @@
 use crossterm::event::KeyCode;
 use std::sync::Arc;
 use textual_rs::TestApp;
-use weather_tui::ui::{Fetcher, Status, WeatherScreen, CSS};
-use weather_tui::weather;
+use witt::ui::{Fetcher, Status, WeatherScreen, CSS};
+use witt::weather;
 
 const SEATTLE: &str = include_str!("fixtures/seattle.json");
 
@@ -478,7 +478,7 @@ async fn the_forecast_refreshes_itself_on_a_timer() {
     local(async {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
-        assert_eq!(weather_tui::ui::REFRESH_EVERY, Duration::from_secs(15 * 60));
+        assert_eq!(witt::ui::REFRESH_EVERY, Duration::from_secs(15 * 60));
 
         let fetches = Arc::new(AtomicUsize::new(0));
         let counter = fetches.clone();
@@ -516,7 +516,7 @@ async fn the_forecast_refreshes_itself_on_a_timer() {
 
 #[test]
 fn a_failed_refresh_keeps_the_old_forecast_and_says_so() {
-    use weather_tui::ui::after_fetch;
+    use witt::ui::after_fetch;
     let old = Status::Ready(weather::parse(SEATTLE).unwrap());
     let (status, note) = after_fetch(&old, Err("wttr.in: HTTP 500".into()));
     assert_eq!(status, old);
@@ -840,7 +840,7 @@ async fn the_place_box_frame_is_a_soft_blue_while_it_has_the_keyboard() {
 async fn text_on_the_sky_takes_the_colour_of_the_cloud_behind_each_letter() {
     local(async {
         use ratatui::style::Color;
-        use weather_tui::gfx::{self, Canvas};
+        use witt::gfx::{self, Canvas};
         let report = weather::parse(SEATTLE).unwrap();
         let app = app_with(100, 34, Status::Ready(report.clone()));
 

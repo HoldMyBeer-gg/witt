@@ -407,7 +407,7 @@ pub fn brief(curl_stderr: &str) -> String {
 
 fn curl(url: &str, fail_on_error_status: bool) -> Result<String, String> {
     let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-sS", "-m", "20", "-A", "weather-tui/0.1"]);
+    cmd.args(["-sS", "-m", "20", "-A", "witt/0.1"]);
     if fail_on_error_status {
         cmd.arg("-f");
     }

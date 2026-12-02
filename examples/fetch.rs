@@ -1,7 +1,7 @@
 //! Fetches a place and prints what came back, to check the sources.
 fn main() {
     let place = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
-    match weather_tui::weather::fetch(&place) {
+    match witt::weather::fetch(&place) {
         Ok(r) => {
             let clock = r
                 .local_minute

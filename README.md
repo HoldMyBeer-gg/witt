@@ -1,6 +1,6 @@
-# weather-tui
+# witt
 
-A weather screen for the terminal, built on [textual-rs](https://github.com/HoldMyBeer-gg/textual-rs).
+Weather in the terminal: a forecast screen built on [textual-rs](https://github.com/HoldMyBeer-gg/textual-rs).
 
 ![The dashboard in Kitty](docs/dashboard.png)
 
@@ -11,10 +11,13 @@ lean with the wind.
 ## Run it
 
 ```
-cargo run --release -- 98101
-cargo run --release -- "San Antonio"
-cargo run --release
+cargo install witt
+witt 98101
+witt "San Antonio"
+witt
 ```
+
+From a checkout, `cargo run --release -- 98101` does the same.
 
 Give it a US zip code or a city name. With no place it goes by your IP
 address. `curl` must be installed; the app uses it to fetch forecasts.

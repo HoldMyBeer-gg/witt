@@ -1,9 +1,12 @@
 [package]
-name = "weather-tui"
+name = "witt"
 version = "0.1.0"
 edition = "2021"
-description = "A terminal weather screen built on textual-rs"
+description = "Weather in the terminal: a pixel-art forecast dashboard built on textual-rs"
 license = "MIT"
+readme = "README.md"
+keywords = ["weather", "tui", "terminal", "forecast", "textual"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 textual-rs = { version = "0.7.1", features = ["images"] }
