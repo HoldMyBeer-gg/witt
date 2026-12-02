@@ -30,9 +30,12 @@ pub struct Canvas {
     /// Size in logical pixels.
     w: usize,
     h: usize,
-    /// Real dots across and down for each logical pixel.
+    /// Real dots across for each logical pixel.
     sx: usize,
-    sy: usize,
+    /// Real dots down for each pair of logical pixels, which is one
+    /// terminal cell. It may be odd, and then the two pixels of a pair
+    /// differ in height by one dot.
+    cell_h: usize,
     /// The real dots, `w * sx` to a row.
     px: Vec<Rgb>,
 }
@@ -311,11 +314,11 @@ fn fill(
     if c.w == 0 || c.h == 0 {
         return;
     }
-    let (sx, sy) = (c.sx as f32, c.sy as f32);
+    let (sx, sy) = (c.sx as f32, c.dots_down());
     let lo_x = (x0 * sx).floor().max(0.0) as usize;
     let lo_y = (y0 * sy).floor().max(0.0) as usize;
     let hi_x = ((x1 * sx).ceil().max(0.0) as usize).min(c.w * c.sx - 1);
-    let hi_y = ((y1 * sy).ceil().max(0.0) as usize).min(c.h * c.sy - 1);
+    let hi_y = ((y1 * sy).ceil().max(0.0) as usize).min(c.rows() - 1);
     let row = c.w * c.sx;
     for py in lo_y..=hi_y {
         for px in lo_x..=hi_x {
@@ -374,12 +377,12 @@ fn glow(c: &mut Canvas, cx: f32, cy: f32, r: f32, colour: Rgb, alpha: f32) {
     if c.w == 0 || c.h == 0 || r <= 0.0 {
         return;
     }
-    let (sx, sy) = (c.sx as f32, c.sy as f32);
+    let (sx, sy) = (c.sx as f32, c.dots_down());
     let row = c.w * c.sx;
     let x0 = ((cx - r) * sx).floor().max(0.0) as usize;
     let y0 = ((cy - r) * sy).floor().max(0.0) as usize;
     let x1 = (((cx + r) * sx).ceil().max(0.0) as usize).min(row.saturating_sub(1));
-    let y1 = (((cy + r) * sy).ceil().max(0.0) as usize).min((c.h * c.sy).saturating_sub(1));
+    let y1 = (((cy + r) * sy).ceil().max(0.0) as usize).min(c.rows().saturating_sub(1));
     for py in y0..=y1 {
         for px in x0..=x1 {
             let (x, y) = ((px as f32 + 0.5) / sx, (py as f32 + 0.5) / sy);
@@ -530,12 +533,13 @@ fn draw_mist(c: &mut Canvas, night: bool, drift: f32, t: f32) {
         (238, 240, 244)
     };
     // the haze itself, nothing at the top and most at the bottom
-    let rows = c.h * c.sy;
+    let rows = c.rows();
+    let down = c.dots_down();
     for row in 0..rows {
-        let y0 = row as f32 / c.sy as f32;
+        let y0 = row as f32 / down;
         let depth = ((y0 / h - 0.25) / 0.75).max(0.0);
         if depth > 0.0 {
-            let (y1, alpha) = (y0 + 1.0 / c.sy as f32, 0.20 * depth);
+            let (y1, alpha) = (y0 + 1.0 / down, 0.20 * depth);
             fill(c, (0.0, y0, w, y1), tint, alpha, |_, y| y >= y0 && y < y1);
         }
     }
@@ -644,7 +648,7 @@ pub fn draw_icon_live(
 ) {
     let s = size;
     // a bob of a fraction of a pixel only reads on a scaled canvas
-    let bob = if c.sx > 1 || c.sy > 1 {
+    let bob = if c.is_fine() {
         0.18 * (t * 0.9).sin()
     } else {
         0.0
@@ -846,10 +850,10 @@ pub fn draw_radar(c: &mut Canvas, polar: &crate::radar::Polar, centre: (f32, f32
         return;
     }
     let kpp = km_per_pixel(c, radius_km);
-    let (sx, sy) = (c.sx as f32, c.sy as f32);
+    let (sx, sy) = (c.sx as f32, c.dots_down());
     let (mid_x, mid_y) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
     let row = c.w * c.sx;
-    for py in 0..c.h * c.sy {
+    for py in 0..c.rows() {
         let north = centre.1 - ((py as f32 + 0.5) / sy - mid_y) * kpp;
         for px in 0..row {
             let east = centre.0 + ((px as f32 + 0.5) / sx - mid_x) * kpp;
@@ -923,13 +927,13 @@ pub fn draw_rings(c: &mut Canvas, radius_km: f32, every_km: f32) {
         return;
     }
     let kpp = km_per_pixel(c, radius_km);
-    let (sx, sy) = (c.sx as f32, c.sy as f32);
+    let (sx, sy) = (c.sx as f32, c.dots_down());
     let (mid_x, mid_y) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
     let row = c.w * c.sx;
     // about a third of a logical pixel thick, and never thinner than one
     // real dot, or a coarse canvas would miss it between dots
     let half = (0.17 * kpp).max(0.55 * kpp / sx.min(sy));
-    for py in 0..c.h * c.sy {
+    for py in 0..c.rows() {
         let dy = ((py as f32 + 0.5) / sy - mid_y) * kpp;
         for px in 0..row {
             let dx = ((px as f32 + 0.5) / sx - mid_x) * kpp;
@@ -1046,7 +1050,7 @@ pub fn draw_fall_layer(c: &mut Canvas, fall: &Fall, t: f32, depth: Depth) {
 pub fn draw_stars(c: &mut Canvas, offset: f32, t: f32) {
     let whole = offset.floor();
     let part = offset - whole;
-    let (w, scaled) = (c.w as i64, c.sx > 1 || c.sy > 1);
+    let (w, scaled) = (c.w as i64, c.is_fine());
     for y in 0..c.h * 2 / 3 {
         for x in 0..c.w {
             // which star, if any, has slid to this column
@@ -1071,7 +1075,7 @@ pub fn draw_stars(c: &mut Canvas, offset: f32, t: f32) {
 /// One speck, a star or a snowflake: a whole pixel on a plain canvas,
 /// a small round dot on a scaled one.
 fn dot(c: &mut Canvas, x: f32, y: f32, colour: Rgb, alpha: f32) {
-    if c.sx == 1 && c.sy == 1 {
+    if !c.is_fine() {
         c.blend(x as i32, y as i32, colour, alpha);
     } else {
         disc(c, x.floor() + 0.5, y.floor() + 0.5, 0.42, colour, alpha);
@@ -1086,14 +1090,54 @@ impl Canvas {
     /// A canvas `w` by `h` logical pixels with `scale` real dots across
     /// and down for each.
     pub fn scaled(w: usize, h: usize, scale: (usize, usize), fill: Rgb) -> Self {
-        let (sx, sy) = (scale.0.max(1), scale.1.max(1));
-        Self {
+        Self::for_cells(w, h, (scale.0, scale.1.max(1) * 2), fill)
+    }
+
+    /// A canvas `w` by `h` logical pixels for a terminal whose character
+    /// cell is `cell` real dots wide and tall. A cell holds one logical
+    /// pixel across and two down, so the picture is exactly `w` cells
+    /// wide and `h / 2` cells tall, whatever the cell's height.
+    pub fn for_cells(w: usize, h: usize, cell: (usize, usize), fill: Rgb) -> Self {
+        let (sx, cell_h) = (cell.0.max(1), cell.1.max(2));
+        let mut c = Self {
             w,
             h,
             sx,
-            sy,
-            px: vec![fill; w * sx * h * sy],
-        }
+            cell_h,
+            px: Vec::new(),
+        };
+        c.px = vec![fill; w * sx * c.rows()];
+        c
+    }
+
+    /// Rows of real dots in the canvas.
+    fn rows(&self) -> usize {
+        (self.h * self.cell_h).div_ceil(2)
+    }
+
+    /// The row of real dots where logical row `y` starts.
+    fn row_start(&self, y: usize) -> usize {
+        y * self.cell_h / 2
+    }
+
+    /// Real dots down for each logical pixel, which may end in a half.
+    fn dots_down(&self) -> f32 {
+        self.cell_h as f32 / 2.0
+    }
+
+    /// True when there is more than one real dot to a logical pixel.
+    fn is_fine(&self) -> bool {
+        self.sx > 1 || self.cell_h > 2
+    }
+
+    /// Width in logical pixels.
+    pub fn width(&self) -> usize {
+        self.w
+    }
+
+    /// Height in logical pixels.
+    pub fn height(&self) -> usize {
+        self.h
     }
 
     /// A canvas filled with a top-to-bottom blend.
@@ -1110,8 +1154,19 @@ impl Canvas {
         top: Rgb,
         bottom: Rgb,
     ) -> Self {
-        let mut c = Self::scaled(w, h, scale, top);
-        let (row, rows) = (c.w * c.sx, c.h * c.sy);
+        Self::gradient_for_cells(w, h, (scale.0, scale.1.max(1) * 2), top, bottom)
+    }
+
+    /// As [`Canvas::for_cells`], filled with a top-to-bottom blend.
+    pub fn gradient_for_cells(
+        w: usize,
+        h: usize,
+        cell: (usize, usize),
+        top: Rgb,
+        bottom: Rgb,
+    ) -> Self {
+        let mut c = Self::for_cells(w, h, cell, top);
+        let (row, rows) = (c.w * c.sx, c.rows());
         for y in 0..rows {
             let t = if rows > 1 {
                 y as f32 / (rows - 1) as f32
@@ -1124,24 +1179,12 @@ impl Canvas {
         c
     }
 
-    pub fn width(&self) -> usize {
-        self.w
-    }
-
-    pub fn height(&self) -> usize {
-        self.h
-    }
-
-    /// Real dots for each logical pixel, across and down.
-    pub fn scale(&self) -> (usize, usize) {
-        (self.sx, self.sy)
-    }
-
     /// The colour at the middle of a logical pixel.
     pub fn get(&self, x: usize, y: usize) -> Option<Rgb> {
         if x < self.w && y < self.h {
-            let (px, py) = (x * self.sx + self.sx / 2, y * self.sy + self.sy / 2);
-            Some(self.px[py * self.w * self.sx + px])
+            let px = x * self.sx + self.sx / 2;
+            let py = (self.row_start(y) + self.row_start(y + 1)) / 2;
+            Some(self.px[py.min(self.rows() - 1) * self.w * self.sx + px])
         } else {
             None
         }
@@ -1154,7 +1197,8 @@ impl Canvas {
             return;
         }
         let row = self.w * self.sx;
-        for py in y as usize * self.sy..(y as usize + 1) * self.sy {
+        let rows = self.row_start(y as usize)..self.row_start(y as usize + 1).min(self.rows());
+        for py in rows {
             for px in x as usize * self.sx..(x as usize + 1) * self.sx {
                 let i = py * row + px;
                 self.px[i] = mix(self.px[i], colour, alpha);
@@ -1184,7 +1228,7 @@ impl Canvas {
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (self.w, self.h, self.sx, self.sy).hash(&mut hasher);
+        (self.w, self.h, self.sx, self.cell_h).hash(&mut hasher);
         self.px.hash(&mut hasher);
         hasher.finish()
     }
@@ -1195,7 +1239,7 @@ impl Canvas {
         for &(r, g, b) in &self.px {
             bytes.extend_from_slice(&[r, g, b, 255]);
         }
-        ((self.w * self.sx) as u32, (self.h * self.sy) as u32, bytes)
+        ((self.w * self.sx) as u32, self.rows() as u32, bytes)
     }
 
     /// Draw the canvas with half blocks, its top-left cell at (`x`, `y`)
@@ -1878,6 +1922,48 @@ mod tests {
         assert_ne!(c.get(20, 20), Some(dark));
         assert_eq!(c.get(5, 5), Some(dark));
         assert_eq!(c.get(34, 20), Some(dark));
+    }
+
+    #[test]
+    fn a_canvas_for_cells_is_exactly_as_big_as_the_cells() {
+        // a cell 9 dots wide and 23 tall: the two logical pixels in it
+        // cannot be the same height, and the picture must still be 23
+        let c = Canvas::for_cells(10, 8, (9, 23), (1, 2, 3));
+        assert_eq!((c.width(), c.height()), (10, 8));
+        let (w, h, bytes) = c.to_rgba();
+        assert_eq!((w, h), (90, 4 * 23));
+        assert_eq!(bytes.len(), 90 * 92 * 4);
+        // an even cell height is the same as a whole-number scale
+        let (w, h, _) = Canvas::for_cells(10, 8, (9, 20), (0, 0, 0)).to_rgba();
+        assert_eq!((w, h), (90, 80));
+    }
+
+    #[test]
+    fn logical_pixels_in_an_odd_cell_share_out_its_height() {
+        let mut c = Canvas::for_cells(4, 4, (3, 23), (0, 0, 0));
+        c.blend(1, 0, (255, 0, 0), 1.0);
+        c.blend(1, 1, (0, 255, 0), 1.0);
+        let reds = c.px.iter().filter(|p| p.0 == 255).count();
+        let greens = c.px.iter().filter(|p| p.1 == 255).count();
+        // 11 rows and 12 rows of 3 dots: together the whole 23
+        assert_eq!((reds, greens), (33, 36));
+        assert_eq!(c.get(1, 0), Some((255, 0, 0)));
+        assert_eq!(c.get(1, 1), Some((0, 255, 0)));
+        assert_eq!(c.get(1, 2), Some((0, 0, 0)));
+    }
+
+    #[test]
+    fn shapes_land_in_the_same_place_in_an_odd_cell() {
+        let mut c = Canvas::for_cells(20, 20, (8, 17), (0, 0, 0));
+        disc(&mut c, 10.0, 10.0, 6.0, (255, 255, 255), 1.0);
+        assert_eq!(c.get(10, 10), Some((255, 255, 255)));
+        assert_eq!(c.get(10, 5), Some((255, 255, 255)));
+        assert_eq!(c.get(10, 2), Some((0, 0, 0)));
+        assert_eq!(c.get(10, 17), Some((0, 0, 0)));
+        let gradient = Canvas::gradient_for_cells(2, 4, (1, 17), (0, 0, 0), (200, 200, 200));
+        let column: Vec<u8> = (0..34).map(|y| gradient.px[y * 2].0).collect();
+        assert!(column.windows(2).all(|w| w[0] <= w[1]), "{column:?}");
+        assert_eq!((column[0], column[33]), (0, 200));
     }
 
     const ALL: [Kind; 7] = [

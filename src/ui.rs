@@ -812,15 +812,14 @@ impl Picture {
     }
 }
 
-/// Real dots for each logical canvas pixel when the terminal draws true
-/// pixels, None when it only has half blocks. A cell is one logical
-/// pixel wide and two tall.
+/// The size of a character cell in real dots when the terminal draws
+/// true pixels, None when it only has half blocks.
 fn pixel_scale(ctx: &AppContext) -> Option<(usize, usize)> {
     if ctx.image_protocol() == ImageProtocol::Halfblocks {
         return None;
     }
     let (w, h) = ctx.cell_pixel_size()?;
-    Some((w.max(1) as usize, h.div_ceil(2).max(1) as usize))
+    Some((w.max(1) as usize, h.max(2) as usize))
 }
 
 impl Panel {
@@ -952,7 +951,8 @@ struct Pen<'a> {
     base: Style,
     ctx: &'a AppContext,
     pictures: &'a [Picture],
-    /// Dots per logical canvas pixel for true pixels; None for blocks.
+    /// A character cell's size in real dots for true pixels; None for
+    /// half blocks.
     scale: Option<(usize, usize)>,
 }
 
@@ -969,10 +969,16 @@ impl Pen<'_> {
 }
 
 impl Pen<'_> {
+    /// The cell size to draw for: the terminal's, or one dot by two for
+    /// half blocks.
+    fn cell(&self) -> (usize, usize) {
+        self.scale.unwrap_or((1, 2))
+    }
+
     /// A canvas `w` by `h` logical pixels, as fine as the terminal can
     /// show it.
     fn canvas(&self, w: usize, h: usize, fill: Rgb) -> Canvas {
-        Canvas::scaled(w, h, self.scale.unwrap_or((1, 1)), fill)
+        Canvas::for_cells(w, h, self.cell(), fill)
     }
 
     /// Draw a canvas with its top-left cell at (`x`, `y`): through
@@ -1052,8 +1058,7 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
     let height = hero_rows as usize * 2;
     let (top, bottom) = gfx::sky(kind, phase);
     let width = pen.area.width as usize;
-    let scale = pen.scale.unwrap_or((1, 1));
-    let mut sky = Canvas::gradient_scaled(width, height, scale, top, bottom);
+    let mut sky = Canvas::gradient_for_cells(width, height, pen.cell(), top, bottom);
     // The sky has depth: stars barely move, far cloud drifts slowly and
     // nearer cloud faster, all the way the wind blows. With motion off
     // they hold where they start.
@@ -1366,7 +1371,7 @@ fn paint_radar(
     }
     let polar = &shot.polar;
     let radius = if full { RADAR_FULL_KM } else { RADAR_TILE_KM };
-    let scale = pen.scale.unwrap_or((1, 1));
+    let scale = pen.cell();
 
     // the picture depends on the sweep and on the size it is drawn at
     let key = {
@@ -1379,7 +1384,7 @@ fn paint_radar(
     };
     let mut drawn = drawn.borrow_mut();
     if drawn.as_ref().map(|(k, _)| *k) != Some(key) {
-        let mut c = Canvas::scaled(w as usize, h as usize * 2, scale, RADAR_BACK);
+        let mut c = Canvas::for_cells(w as usize, h as usize * 2, scale, RADAR_BACK);
         let centre = radar::offset_km((polar.lat, polar.lon), shot.place);
         gfx::draw_outlines(&mut c, crate::map::outlines(), shot.place, radius);
         gfx::draw_rings(&mut c, radius, 50.0);
