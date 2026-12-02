@@ -55,8 +55,9 @@ go out through the textual-rs `Image` widget.
 
 - **Kitty and terminals that speak its graphics protocol:** true pixels, with
   no setup.
-- **Konsole and other Sixel terminals:** half blocks by default. Start with
-  `TEXTUAL_IMAGE_PROTOCOL=sixel` for true pixels.
+- **Konsole 26.04 or newer:** true pixels over Sixel, with no setup.
+- **Other Sixel terminals, and Konsole inside tmux:** half blocks by default.
+  Start with `TEXTUAL_IMAGE_PROTOCOL=sixel` for true pixels.
 - **Everything else:** half blocks, two per character cell.
 
 The readings are written over the sky in every mode. textual-rs keeps a

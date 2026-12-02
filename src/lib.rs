@@ -4,5 +4,6 @@ pub mod map;
 pub mod nws;
 pub mod radar;
 pub mod sun;
+pub mod term;
 pub mod ui;
 pub mod weather;
