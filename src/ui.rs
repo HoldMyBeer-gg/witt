@@ -719,12 +719,19 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
     let width = pen.area.width as usize;
     let scale = pen.scale.unwrap_or((1, 1));
     let mut sky = Canvas::gradient_scaled(width, height, scale, top, bottom);
+    // The sky has depth: stars barely move, far cloud drifts slowly and
+    // nearer cloud faster, all the way the wind blows. With motion off
+    // they hold where they start.
+    let t = clock.unwrap_or(0.0);
+    let drift = gfx::drift(now.wind_mph, &now.wind_dir);
     if night && matches!(kind, Kind::Sun | Kind::PartCloud) {
-        gfx::draw_stars(&mut sky);
+        gfx::draw_stars(&mut sky, gfx::layer_shift(gfx::Depth::Far, drift, t) * 0.2);
     }
-    // Text colours come from the sky before anything falls through it,
-    // so they hold still.
-    let clear = Canvas::gradient(width, height, top, bottom);
+    gfx::draw_backdrop(&mut sky, kind, night, drift, t);
+    // Text colours come from the sky with its cloud but before anything
+    // falls through it, so rain does not make them flicker.
+    let mut clear = Canvas::gradient(width, height, top, bottom);
+    gfx::draw_backdrop(&mut clear, kind, night, drift, t);
     let fall = gfx::fall_for(kind, now.code, now.wind_mph, &now.wind_dir);
     if let (Some(fall), Some(t)) = (fall, clock) {
         gfx::draw_fall(&mut sky, &fall, t);
@@ -767,12 +774,18 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
         (first + 5, sun.as_str(), false),
     ];
     for (row, text, bold) in lines {
-        let bg = clear.cell_colour(text_x, row as usize);
-        let mut style = Style::default().fg(rgb(gfx::ink_for(bg))).bg(rgb(bg));
-        if bold {
-            style = style.add_modifier(Modifier::BOLD);
+        // one ink for the line, and under each letter the sky that is
+        // behind it, so a cloud passing through does not leave a box
+        let ink = rgb(gfx::ink_for(clear.cell_colour(text_x, row as usize)));
+        let mut letter = [0u8; 4];
+        for (i, ch) in text.chars().enumerate() {
+            let bg = clear.cell_colour(text_x + i, row as usize);
+            let mut style = Style::default().fg(ink).bg(rgb(bg));
+            if bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            pen.put((text_x + i) as u16, row, ch.encode_utf8(&mut letter), style);
         }
-        pen.put(text_x as u16, row, text, style);
     }
 }
 

@@ -404,19 +404,102 @@ fn moon(c: &mut Canvas, cx: f32, cy: f32, r: f32) {
 }
 
 /// A cloud `w` pixels wide centred near (`cx`, `cy`).
+/// Whether (`x`, `y`) is inside a cloud `w` wide centred on (`cx`, `cy`).
+fn in_cloud(x: f32, y: f32, cx: f32, cy: f32, w: f32) -> bool {
+    in_disc(x, y, cx - 0.26 * w, cy + 0.02 * w, 0.17 * w)
+        || in_disc(x, y, cx - 0.02 * w, cy - 0.10 * w, 0.24 * w)
+        || in_disc(x, y, cx + 0.24 * w, cy, 0.19 * w)
+        || in_disc(x, y, cx - 0.30 * w, cy + 0.08 * w, 0.11 * w)
+        || in_disc(x, y, cx + 0.30 * w, cy + 0.08 * w, 0.11 * w)
+        || (x >= cx - 0.30 * w && x <= cx + 0.30 * w && y >= cy && y <= cy + 0.19 * w)
+}
+
 fn cloud(c: &mut Canvas, cx: f32, cy: f32, w: f32, colour: Rgb) {
-    let shape = |x: f32, y: f32| {
-        in_disc(x, y, cx - 0.26 * w, cy + 0.02 * w, 0.17 * w)
-            || in_disc(x, y, cx - 0.02 * w, cy - 0.10 * w, 0.24 * w)
-            || in_disc(x, y, cx + 0.24 * w, cy, 0.19 * w)
-            || in_disc(x, y, cx - 0.30 * w, cy + 0.08 * w, 0.11 * w)
-            || in_disc(x, y, cx + 0.30 * w, cy + 0.08 * w, 0.11 * w)
-            || (x >= cx - 0.30 * w && x <= cx + 0.30 * w && y >= cy && y <= cy + 0.19 * w)
-    };
     let bounds = (cx - 0.5 * w, cy - 0.4 * w, cx + 0.5 * w, cy + 0.3 * w);
     let shade = mix(colour, (0, 0, 0), 0.25);
-    fill(c, bounds, shade, 1.0, |x, y| shape(x, y - 0.04 * w));
-    fill(c, bounds, colour, 1.0, shape);
+    fill(c, bounds, shade, 1.0, |x, y| {
+        in_cloud(x, y - 0.04 * w, cx, cy, w)
+    });
+    fill(c, bounds, colour, 1.0, |x, y| in_cloud(x, y, cx, cy, w));
+}
+
+/// How far back a moving layer of the sky is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Depth {
+    Far,
+    Mid,
+    Near,
+}
+
+/// How fast the sky drifts sideways, in logical pixels a second for the
+/// nearest layer. `dir` is where the wind comes from, as for [`slant`].
+/// Still air drifts a little too.
+pub fn drift(mph: u32, dir: &str) -> f32 {
+    let speed = 0.25 + mph.min(50) as f32 * 0.055;
+    if dir.contains('E') {
+        -speed
+    } else {
+        speed
+    }
+}
+
+/// How far a layer has moved after `t` seconds. Far layers move less,
+/// which is what makes the sky look deep.
+pub fn layer_shift(depth: Depth, drift: f32, t: f32) -> f32 {
+    let share = match depth {
+        Depth::Far => 0.25,
+        Depth::Mid => 0.6,
+        Depth::Near => 1.0,
+    };
+    drift * share * t
+}
+
+/// Pale cloud drifting across the sky behind everything else: a far
+/// layer and, under heavier skies, a nearer one that moves faster. A
+/// clear sky gets none. `t` is the animation time in seconds.
+pub fn draw_backdrop(c: &mut Canvas, kind: Kind, night: bool, drift: f32, t: f32) {
+    if c.w == 0 || c.h == 0 {
+        return;
+    }
+    let layers: &[(Depth, u32)] = match kind {
+        Kind::Sun | Kind::Fog => &[],
+        Kind::PartCloud => &[(Depth::Far, 3)],
+        Kind::Cloud | Kind::Rain | Kind::Snow | Kind::Thunder => {
+            &[(Depth::Far, 5), (Depth::Mid, 4)]
+        }
+    };
+    let (w, h) = (c.w as f32, c.h as f32);
+    let tint = if night {
+        (150, 160, 190)
+    } else {
+        (255, 255, 255)
+    };
+    for (n, &(depth, count)) in layers.iter().enumerate() {
+        let (size, alpha, top, band) = match depth {
+            Depth::Far => (0.75 * h, 0.09, 0.22, 0.30),
+            _ => (1.15 * h, 0.13, 0.40, 0.35),
+        };
+        let shift = layer_shift(depth, drift, t);
+        for i in 0..count {
+            let salt = 40 + n as u32 * 10;
+            let cloud_w = size * (0.8 + 0.5 * unit(i, salt));
+            // spread along a track a cloud wider than the canvas, so each
+            // one slides fully off one side before coming on at the other
+            let track = w + cloud_w;
+            let start = (i as f32 + unit(i, salt + 1) * 0.6) / count as f32 * track;
+            let cx = (start + shift).rem_euclid(track) - cloud_w / 2.0;
+            let cy = h * (top + band * unit(i, salt + 2));
+            let bounds = (
+                cx - 0.5 * cloud_w,
+                cy - 0.4 * cloud_w,
+                cx + 0.5 * cloud_w,
+                cy + 0.3 * cloud_w,
+            );
+            fill(c, bounds, tint, alpha, |x, y| {
+                in_cloud(x, y, cx, cy, cloud_w)
+            });
+        }
+    }
 }
 
 fn dim(colour: Rgb, night: bool) -> Rgb {
@@ -626,26 +709,39 @@ fn unit(i: u32, salt: u32) -> f32 {
     (scramble(i ^ salt.wrapping_mul(0x51ED_270B)) % 10_000) as f32 / 10_000.0
 }
 
-/// Draw the drops or flakes as they are `t` seconds in. The same `t`
-/// always gives the same picture.
+/// Draw the drops or flakes as they are `t` seconds in, at two depths.
+/// The same `t` always gives the same picture.
 pub fn draw_fall(c: &mut Canvas, fall: &Fall, t: f32) {
+    draw_fall_layer(c, fall, t, Depth::Far);
+    draw_fall_layer(c, fall, t, Depth::Near);
+}
+
+/// One depth of rain or snow. Far drops are smaller, fainter and slower.
+pub fn draw_fall_layer(c: &mut Canvas, fall: &Fall, t: f32, depth: Depth) {
     if c.w == 0 || c.h == 0 {
         return;
     }
+    let far = depth == Depth::Far;
+    // (share of the drops, size, speed, strength, where its numbers start)
+    let (share, size, pace_of, strength, first) = if far {
+        (0.45, 0.6, 0.55, 0.55, 50_000)
+    } else {
+        (0.55, 1.1, 1.0, 1.0, 0)
+    };
     let (w, h) = (c.w as f32, c.h as f32);
     let per = if fall.snow { 26.0 } else { 34.0 };
-    let count = (w * h / per * fall.heavy).ceil() as u32;
-    for i in 0..count {
+    let count = (w * h / per * fall.heavy * share).ceil() as u32;
+    for i in first..first + count {
         let (start, phase, pace) = (unit(i, 1) * w, unit(i, 2), unit(i, 3));
         if fall.snow {
-            let speed = 3.5 + pace * 3.0;
+            let speed = (3.5 + pace * 3.0) * pace_of;
             let y = (phase * h + speed * t).rem_euclid(h);
-            let sway = (t * 1.1 + phase * 6.3).sin() * 1.3;
+            let sway = (t * 1.1 + phase * 6.3).sin() * 1.3 * size;
             let x = (start + fall.slant * 2.5 * y + sway).rem_euclid(w);
-            dot(c, x, y, (255, 255, 255), 0.55 + pace * 0.35);
+            dot(c, x, y, (255, 255, 255), (0.55 + pace * 0.35) * strength);
         } else {
-            let len = 2.0 + fall.heavy;
-            let speed = (20.0 + pace * 12.0) * (0.8 + 0.25 * fall.heavy);
+            let len = (2.0 + fall.heavy) * size;
+            let speed = (20.0 + pace * 12.0) * (0.8 + 0.25 * fall.heavy) * pace_of;
             let span = h + len;
             let y = (phase * span + speed * t).rem_euclid(span);
             let x = (start + fall.slant * y).rem_euclid(w);
@@ -653,22 +749,34 @@ pub fn draw_fall(c: &mut Canvas, fall: &Fall, t: f32) {
                 c,
                 (x, y),
                 (x - fall.slant * len, y - len),
-                0.7,
+                0.7 * size,
                 (176, 210, 255),
-                0.3 + pace * 0.25,
+                (0.3 + pace * 0.25) * strength,
             );
         }
     }
 }
 
-/// Scatter a fixed pattern of stars over the upper two thirds.
-pub fn draw_stars(c: &mut Canvas) {
+/// Scatter a fixed pattern of stars over the upper two thirds, slid
+/// `offset` logical pixels to the right and wrapping round.
+pub fn draw_stars(c: &mut Canvas, offset: f32) {
+    let whole = offset.floor();
+    let part = offset - whole;
+    let (w, scaled) = (c.w as i64, c.sx > 1 || c.sy > 1);
     for y in 0..c.h * 2 / 3 {
         for x in 0..c.w {
-            let hash = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663);
+            // which star, if any, has slid to this column
+            let from = (x as i64 - whole as i64).rem_euclid(w) as u32;
+            let hash = from.wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663);
             if hash.is_multiple_of(61) {
                 let alpha = 0.35 + (hash % 7) as f32 * 0.08;
-                dot(c, x as f32, y as f32, (255, 255, 255), alpha);
+                if scaled {
+                    // true pixels can show the part of a pixel it has moved
+                    let (sx, sy) = (x as f32 + 0.5 + part, y as f32 + 0.5);
+                    disc(c, sx, sy, 0.42, (255, 255, 255), alpha);
+                } else {
+                    c.blend(x as i32, y as i32, (255, 255, 255), alpha);
+                }
             }
         }
     }
@@ -1117,6 +1225,106 @@ mod tests {
         }
         assert_eq!(left_above, 0);
         assert!(right_below > 50);
+    }
+
+    #[test]
+    fn the_sky_drifts_the_way_the_wind_blows() {
+        // a west wind carries things to the right
+        assert!(drift(10, "W") > 0.0);
+        assert!(drift(10, "ENE") < 0.0);
+        assert!(drift(30, "W") > drift(5, "W"));
+        // still air still drifts, slowly, so the sky is never frozen
+        assert!(drift(0, "") > 0.0 && drift(0, "") < drift(5, "W"));
+        assert!(drift(500, "W") <= 3.0);
+    }
+
+    #[test]
+    fn nearer_layers_move_further_in_the_same_time() {
+        let (far, mid, near) = (
+            layer_shift(Depth::Far, 2.0, 10.0),
+            layer_shift(Depth::Mid, 2.0, 10.0),
+            layer_shift(Depth::Near, 2.0, 10.0),
+        );
+        assert!(far > 0.0 && far < mid && mid < near, "{far} {mid} {near}");
+        assert_eq!(layer_shift(Depth::Near, 2.0, 0.0), 0.0);
+        assert!(layer_shift(Depth::Mid, -2.0, 10.0) < 0.0);
+    }
+
+    fn backdrop(kind: Kind, t: f32) -> Canvas {
+        let (top, bottom) = sky(kind, Phase::Day);
+        let mut c = Canvas::gradient(120, 16, top, bottom);
+        draw_backdrop(&mut c, kind, false, 1.5, t);
+        c
+    }
+
+    #[test]
+    fn cloudy_skies_get_drifting_cloud_behind_and_a_clear_one_does_not() {
+        let (top, bottom) = sky(Kind::Sun, Phase::Day);
+        let clear = Canvas::gradient(120, 16, top, bottom);
+        assert_eq!(differing(&clear, &backdrop(Kind::Sun, 0.0)), 0);
+        for kind in [
+            Kind::PartCloud,
+            Kind::Cloud,
+            Kind::Rain,
+            Kind::Snow,
+            Kind::Thunder,
+        ] {
+            let (top, bottom) = sky(kind, Phase::Day);
+            let bare = Canvas::gradient(120, 16, top, bottom);
+            assert!(differing(&bare, &backdrop(kind, 0.0)) > 40, "{kind:?}");
+            // it moves, and the same moment always looks the same
+            assert!(
+                differing(&backdrop(kind, 0.0), &backdrop(kind, 8.0)) > 0,
+                "{kind:?}"
+            );
+            assert_eq!(differing(&backdrop(kind, 3.0), &backdrop(kind, 3.0)), 0);
+        }
+    }
+
+    #[test]
+    fn backdrop_cloud_stays_pale_so_text_reads_over_it() {
+        let (top, bottom) = sky(Kind::Cloud, Phase::Day);
+        let bare = Canvas::gradient(120, 16, top, bottom);
+        let clouded = backdrop(Kind::Cloud, 0.0);
+        let biggest = bare
+            .px
+            .iter()
+            .zip(&clouded.px)
+            .map(|(a, b)| (a.0 as i32 - b.0 as i32).abs())
+            .max()
+            .unwrap();
+        assert!(
+            biggest > 0 && biggest <= 60,
+            "a pixel moved {biggest} levels"
+        );
+    }
+
+    #[test]
+    fn stars_can_slide_and_stay_as_many() {
+        let lit = |offset: f32| {
+            let mut c = Canvas::new(60, 12, (0, 0, 0));
+            draw_stars(&mut c, offset);
+            c
+        };
+        let count = |c: &Canvas| c.px.iter().filter(|p| p.0 > 0).count() as i32;
+        assert!(differing(&lit(0.0), &lit(7.0)) > 0);
+        assert!((count(&lit(0.0)) - count(&lit(7.0))).abs() <= 3);
+        assert_eq!(differing(&lit(4.0), &lit(4.0)), 0);
+    }
+
+    #[test]
+    fn rain_falls_at_two_depths() {
+        // far drops are fainter and slower than near ones
+        let sky = (10, 20, 30);
+        let layer = |depth: Depth, t: f32| {
+            let mut c = Canvas::new(80, 16, sky);
+            draw_fall_layer(&mut c, &rain(1.0, 0.0), t, depth);
+            c
+        };
+        let brightest = |c: &Canvas| c.px.iter().map(|p| p.0).max().unwrap();
+        assert!(brightest(&layer(Depth::Far, 0.3)) < brightest(&layer(Depth::Near, 0.3)));
+        let moved = |depth: Depth| differing(&layer(depth, 0.0), &layer(depth, 0.05));
+        assert!(moved(Depth::Far) < moved(Depth::Near));
     }
 
     const ALL: [Kind; 7] = [

@@ -835,3 +835,45 @@ async fn the_place_box_frame_is_a_soft_blue_while_it_has_the_keyboard() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn text_on_the_sky_takes_the_colour_of_the_cloud_behind_each_letter() {
+    local(async {
+        use ratatui::style::Color;
+        use weather_tui::gfx::{self, Canvas};
+        let report = weather::parse(SEATTLE).unwrap();
+        let app = app_with(100, 34, Status::Ready(report.clone()));
+
+        // the sky as it is behind the text: gradient and drifting cloud,
+        // with nothing falling, at the first frame
+        let kind = weather::kind_for(report.now.code);
+        let today = &report.days[0];
+        let phase = gfx::phase(
+            report.local_minute.unwrap(),
+            weather::clock_minutes(&today.sunrise).unwrap(),
+            weather::clock_minutes(&today.sunset).unwrap(),
+        );
+        let (top, bottom) = gfx::sky(kind, phase);
+        let mut behind = Canvas::gradient(100, 16, top, bottom);
+        let drift = gfx::drift(report.now.wind_mph, &report.now.wind_dir);
+        gfx::draw_backdrop(&mut behind, kind, phase == gfx::Phase::Night, drift, 0.0);
+
+        let line = "Wind S 19 mph   Humidity 77%";
+        let (y, x) = (4..12)
+            .find_map(|y| column_of(&app, y, line).map(|x| (y, x)))
+            .expect("no wind line on the sky");
+        let mut shades = std::collections::HashSet::new();
+        for i in 0..line.chars().count() as u16 {
+            let (r, g, b) = behind.cell_colour((x + i) as usize, (y - 4) as usize);
+            assert_eq!(
+                app.buffer()[(x + i, y)].bg,
+                Color::Rgb(r, g, b),
+                "letter {i} of the wind line"
+            );
+            shades.insert((r, g, b));
+        }
+        // and there is cloud behind part of that line, or this proves little
+        assert!(shades.len() > 1, "no cloud crosses the wind line");
+    })
+    .await;
+}
