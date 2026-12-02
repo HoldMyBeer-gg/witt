@@ -939,6 +939,29 @@ async fn a_shorter_dashboard_keeps_a_smaller_radar_tile() {
 }
 
 #[tokio::test]
+async fn a_big_window_gets_a_big_radar_tile_that_is_not_a_strip() {
+    local(async {
+        let mut app = radar_app(300, 90, Ok(rain_patch()));
+        let text = wait_for(&mut app, "KTST").await;
+        let lines: Vec<&str> = text.lines().collect();
+        let top = lines.iter().position(|l| l.contains("KTST")).unwrap();
+        let bottom = lines.iter().position(|l| l.contains("heavy")).unwrap();
+        // the spare rows go to the map
+        assert!(bottom - top >= 40, "{} rows of map\n{text}", bottom - top);
+        // and it stays near square: a cell is about twice as tall as wide
+        let from = lines[top].chars().position(|c| c == 'K').unwrap();
+        let row: Vec<char> = lines[top + 2].chars().collect();
+        let left = from + row[from..].iter().position(|c| *c == '▀').unwrap();
+        let right = row.iter().rposition(|c| *c == '▀').unwrap();
+        let (wide, tall) = (right - left + 1, bottom - top + 1);
+        assert!(wide <= tall * 3, "{wide} by {tall}\n{text}");
+        // two whole days still fit under it
+        assert!(text.matches("° / ").count() >= 2, "{text}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn ctrl_g_gives_the_radar_the_whole_screen_and_gives_it_back() {
     local(async {
         // a window too small for the dashboard still gets the full radar

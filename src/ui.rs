@@ -172,11 +172,17 @@ DashRight {
     width: 34;
     layout-direction: vertical;
 }
-Radar { height: 16; }
-Ahead { flex-grow: 1; }
-/* A shorter window gets a shorter radar, so the days keep some rows. */
-@media (max-height: 48) {
-    Radar { height: 13; }
+/* The map takes the rows the days do not need, and the column is
+   capped so the map stays near square: a cell is twice as tall as wide. */
+Radar { flex-grow: 1; }
+Ahead { height: 21; }
+@media (min-height: 50) { DashRight { max-width: 80; } }
+@media (min-height: 70) { DashRight { max-width: 120; } }
+@media (min-height: 100) { DashRight { max-width: 180; } }
+/* A shorter window gets a short radar, and the days take what is left. */
+@media (max-height: 49) {
+    Radar { height: 13; flex-grow: 0; }
+    Ahead { height: auto; flex-grow: 1; }
 }
 @media (max-height: 39) {
     Radar { height: 9; }
