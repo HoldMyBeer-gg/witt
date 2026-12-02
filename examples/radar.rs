@@ -6,7 +6,9 @@ use witt::{geo, radar};
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let out = args.next().expect("usage: radar OUT.ppm RADIUS_KM place...");
+    let out = args
+        .next()
+        .expect("usage: radar OUT.ppm RADIUS_KM place...");
     let radius: f32 = args.next().and_then(|r| r.parse().ok()).unwrap_or(120.0);
     let place = args.collect::<Vec<_>>().join(" ");
     let spot = geo::find(&place).expect("place lookup failed");
@@ -23,8 +25,10 @@ fn main() {
         centre.1
     );
     let mut c = Canvas::scaled(90, 60, (10, 10), (10, 13, 20));
-    gfx::draw_radar(&mut c, &polar, centre, radius);
+    gfx::draw_outlines(&mut c, witt::map::outlines(), (spot.lat, spot.lon), radius);
     gfx::draw_rings(&mut c, radius, 50.0);
+    gfx::draw_radar(&mut c, &polar.despeckled(), centre, radius);
+    gfx::draw_marker(&mut c);
     let (w, h, px) = c.to_rgba();
     let mut f = std::fs::File::create(out).unwrap();
     writeln!(f, "P6 {w} {h} 255").unwrap();

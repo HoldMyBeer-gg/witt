@@ -80,6 +80,37 @@ impl Polar {
         }
     }
 
+    /// The sweep without its specks: a gate is kept only if at least
+    /// three of the eight gates round it also hold an echo. Rain comes in
+    /// patches; ground clutter and noise come as lone dots.
+    pub fn despeckled(&self) -> Self {
+        let mut clean = self.clone();
+        let filled = |ray: usize, gate: usize| self.dbz[ray * self.gates + gate] != NONE;
+        for ray in 0..RAYS {
+            for gate in 0..self.gates {
+                if !filled(ray, gate) {
+                    continue;
+                }
+                let mut neighbours = 0;
+                for dr in [RAYS - 1, 0, 1] {
+                    for dg in [-1i64, 0, 1] {
+                        let g = gate as i64 + dg;
+                        if (dr == 0 && dg == 0) || g < 0 || g >= self.gates as i64 {
+                            continue;
+                        }
+                        if filled((ray + dr) % RAYS, g as usize) {
+                            neighbours += 1;
+                        }
+                    }
+                }
+                if neighbours < 3 {
+                    clean.dbz[ray * self.gates + gate] = NONE;
+                }
+            }
+        }
+        clean
+    }
+
     /// The farthest the sweep reaches.
     pub fn reach_km(&self) -> f32 {
         self.first_km + self.gate_km * self.gates as f32
@@ -475,5 +506,28 @@ mod tests {
         );
         let (east, _) = offset_km((47.0, -122.0), (47.0, -123.0));
         assert!(east < -75.0);
+    }
+
+    #[test]
+    fn lone_specks_are_cleared_and_rain_is_kept() {
+        let mut p = Polar::empty("KTST", 40.0, -100.0, 0.0, 1.0, 60);
+        // a patch of rain, five rays by five gates
+        for ray in 100..105 {
+            for gate in 20..25 {
+                p.set(ray, gate, 30.0);
+            }
+        }
+        // and two specks of clutter on their own
+        p.set(400, 3, 25.0);
+        p.set(0, 40, 18.0);
+        let clean = p.despeckled();
+        assert_eq!(clean.at(51.0, 22.0), Some(30.0));
+        assert_eq!(clean.at(200.0, 3.0), None);
+        assert_eq!(clean.at(0.0, 40.0), None);
+        // the patch keeps its middle and its edges
+        assert_eq!(clean.at(50.0, 20.0), Some(30.0));
+        assert_eq!(clean.at(52.0, 24.0), Some(30.0));
+        // the original is untouched
+        assert_eq!(p.at(200.0, 3.0), Some(25.0));
     }
 }

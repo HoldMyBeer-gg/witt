@@ -863,6 +863,59 @@ pub fn draw_radar(c: &mut Canvas, polar: &crate::radar::Polar, centre: (f32, f32
     }
 }
 
+/// Draw map outlines under a view centred on `origin` (latitude,
+/// longitude) and reaching `radius_km` to its nearer edge. North is up.
+pub fn draw_outlines(
+    c: &mut Canvas,
+    rings: &[crate::map::Ring],
+    origin: (f64, f64),
+    radius_km: f32,
+) {
+    if c.w == 0 || c.h == 0 || radius_km <= 0.0 {
+        return;
+    }
+    let kpp = km_per_pixel(c, radius_km);
+    let (mid_x, mid_y) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
+    // how far the view reaches in degrees, with a little to spare
+    let reach_km = (c.w.max(c.h) as f32 / 2.0) * kpp * 1.1;
+    let north_south = reach_km / 110.57;
+    let east_west = reach_km / (111.32 * (origin.0 as f32).to_radians().cos().abs().max(0.1));
+    let (lat, lon) = (origin.0 as f32, origin.1 as f32);
+    let place = |point: (f32, f32)| {
+        let (east, north) = crate::radar::offset_km(origin, (point.0 as f64, point.1 as f64));
+        (mid_x + east / kpp, mid_y - north / kpp)
+    };
+    let (w, h) = (c.w as f32, c.h as f32);
+    for ring in rings {
+        let (south, west, north, east) = ring.bounds;
+        if north < lat - north_south
+            || south > lat + north_south
+            || east < lon - east_west
+            || west > lon + east_west
+        {
+            continue;
+        }
+        for pair in ring.points.windows(2) {
+            let (a, b) = (place(pair[0]), place(pair[1]));
+            let outside = (a.0 < -2.0 && b.0 < -2.0)
+                || (a.1 < -2.0 && b.1 < -2.0)
+                || (a.0 > w + 2.0 && b.0 > w + 2.0)
+                || (a.1 > h + 2.0 && b.1 > h + 2.0);
+            if !outside {
+                stroke(c, a, b, 0.5, (120, 136, 170), 0.75);
+            }
+        }
+    }
+}
+
+/// A small mark at the middle of the canvas for the place being looked
+/// at: a white dot in a dark ring, so it shows over any echo.
+pub fn draw_marker(c: &mut Canvas) {
+    let (x, y) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
+    disc(c, x, y, 1.5, (10, 12, 20), 0.85);
+    disc(c, x, y, 0.9, (255, 255, 255), 1.0);
+}
+
 /// Faint rings round the middle of the canvas every `every_km`, out to
 /// the corners, so distance can be read off a radar picture.
 pub fn draw_rings(c: &mut Canvas, radius_km: f32, every_km: f32) {
@@ -1784,6 +1837,47 @@ mod tests {
         assert!(lit(20) || lit(19) || lit(21));
         assert!(lit(60) || lit(59) || lit(61));
         assert!(!lit(30) && !lit(50));
+    }
+
+    #[test]
+    fn outlines_are_drawn_where_the_land_is() {
+        let dark = (8, 10, 16);
+        let lit = |c: &Canvas| c.px.iter().filter(|p| **p != dark).count();
+        // a square island one degree across, centred on the view
+        let island = crate::map::Ring {
+            points: vec![
+                (40.5, -100.5),
+                (40.5, -99.5),
+                (39.5, -99.5),
+                (39.5, -100.5),
+                (40.5, -100.5),
+            ],
+            bounds: (39.5, -100.5, 40.5, -99.5),
+        };
+        let mut c = Canvas::new(80, 80, dark);
+        draw_outlines(&mut c, std::slice::from_ref(&island), (40.0, -100.0), 100.0);
+        assert!(lit(&c) > 100, "{}", lit(&c));
+        // its north edge is 55 km up: a little over half way to the top
+        let column: Vec<bool> = (0..80).map(|y| c.get(40, y) != Some(dark)).collect();
+        let top = column.iter().position(|l| *l).unwrap();
+        assert!((16..=20).contains(&top), "north edge at row {top}");
+        // the middle of the island is left empty: outlines, not fills
+        assert_eq!(c.get(40, 40), Some(dark));
+
+        // seen from far away it is off the canvas and nothing is drawn
+        let mut c = Canvas::new(80, 80, dark);
+        draw_outlines(&mut c, std::slice::from_ref(&island), (10.0, -60.0), 100.0);
+        assert_eq!(lit(&c), 0);
+    }
+
+    #[test]
+    fn a_marker_sits_in_the_middle_of_the_view() {
+        let dark = (8, 10, 16);
+        let mut c = Canvas::new(40, 40, dark);
+        draw_marker(&mut c);
+        assert_ne!(c.get(20, 20), Some(dark));
+        assert_eq!(c.get(5, 5), Some(dark));
+        assert_eq!(c.get(34, 20), Some(dark));
     }
 
     const ALL: [Kind; 7] = [
