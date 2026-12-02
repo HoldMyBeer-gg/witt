@@ -1544,6 +1544,18 @@ fn paint_wind(pen: &mut Pen, report: &Report) {
     }
     // a big arrow where there is room, a small one in a narrow tile
     let size: u16 = if w >= 22 { 12 } else { 8 };
+    if let Some(mb) = now.more.pressure_mb {
+        let line = format!("Pressure {} inHg", weather::pressure_inhg(mb));
+        // the big arrow reaches down to this row
+        let room = if size == 12 {
+            w.saturating_sub(size + 1)
+        } else {
+            w
+        };
+        if line.len() <= room as usize {
+            pen.put(x, y + 4, &line, on);
+        }
+    }
     let from = weather::bearing(&now.wind_dir);
     if let (Some(from), true, true) = (from, now.wind_mph > 0, w >= 18) {
         let mut arrow = pen.canvas(size as usize, size as usize, CARD_INSIDE);
@@ -1576,6 +1588,12 @@ fn paint_humidity(pen: &mut Pen, report: &Report) {
     pen.put(x, y + 1, weather::humidity_word(now.humidity), on);
     let dew = weather::dewpoint_f(now.temp_f, now.humidity);
     pen.put(x, y + 3, &format!("Dewpoint {dew}°F"), on);
+    if let Some(miles) = now.more.visibility_mi {
+        let line = format!("Visibility {miles} mi");
+        if line.len() + 4 <= w as usize {
+            pen.put(x, y + 4, &line, on);
+        }
+    }
 
     // a column that fills from the bottom, an eighth of a cell at a time
     let rows = h.min(5);
@@ -1605,6 +1623,20 @@ fn paint_sun(pen: &mut Pen, report: &Report) {
     let on = on_card();
     pen.put(x, y, &format!("Sunrise {}", today.sunrise), on);
     pen.put(x, y + 1, &format!("Sunset  {}", today.sunset), on);
+    // beside the times, against the tile's right edge, where there is room
+    let more = &report.now.more;
+    let beside = [
+        more.uv
+            .map(|uv| format!("UV index {uv} {}", weather::uv_word(uv))),
+        more.cloud_pct.map(|pct| format!("Cloud {pct}%")),
+    ];
+    for (row, line) in beside.into_iter().enumerate() {
+        let Some(line) = line else { continue };
+        let len = line.chars().count() as u16;
+        if len + 18 <= w {
+            pen.put(x + w - len, y + row as u16, &line, on);
+        }
+    }
     let times = (
         report.local_minute,
         weather::clock_minutes(&today.sunrise),

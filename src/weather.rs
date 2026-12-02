@@ -10,6 +10,20 @@ pub struct Now {
     pub wind_mph: u32,
     pub wind_dir: String,
     pub code: u32,
+    pub more: More,
+}
+
+/// Readings that only some sources send. What is missing is left out
+/// of the screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct More {
+    /// Pressure in millibars.
+    pub pressure_mb: Option<u32>,
+    /// UV index.
+    pub uv: Option<u32>,
+    pub visibility_mi: Option<u32>,
+    /// How much of the sky is cloud, in percent.
+    pub cloud_pct: Option<u32>,
 }
 
 /// One three-hour slot of a day.
@@ -142,6 +156,12 @@ pub fn parse(json: &str) -> Result<Report, String> {
         wind_mph: number(cur, "windspeedMiles")?,
         wind_dir: text(cur, "winddir16Point")?.to_string(),
         code: number(cur, "weatherCode")?,
+        more: More {
+            pressure_mb: number(cur, "pressure").ok(),
+            uv: number(cur, "uvIndex").ok(),
+            visibility_mi: number(cur, "visibilityMiles").ok(),
+            cloud_pct: number(cur, "cloudcover").ok(),
+        },
     };
 
     let mut days = Vec::new();
@@ -316,6 +336,22 @@ pub fn wind_word(mph: u32) -> &'static str {
         8..=19 => "Breezy",
         20..=34 => "Windy",
         _ => "Strong",
+    }
+}
+
+/// Millibars as inches of mercury, to two places.
+pub fn pressure_inhg(mb: u32) -> String {
+    format!("{:.2}", mb as f32 * 0.02953)
+}
+
+/// The usual word for a UV index.
+pub fn uv_word(uv: u32) -> &'static str {
+    match uv {
+        0..=2 => "Low",
+        3..=5 => "Moderate",
+        6..=7 => "High",
+        8..=10 => "Very high",
+        _ => "Extreme",
     }
 }
 
@@ -507,6 +543,42 @@ mod tests {
     use super::*;
 
     const SEATTLE: &str = include_str!("../tests/fixtures/seattle.json");
+
+    #[test]
+    fn keeps_the_extra_readings_wttr_sends() {
+        let more = parse(SEATTLE).unwrap().now.more;
+        assert_eq!(more.pressure_mb, Some(999));
+        assert_eq!(more.uv, Some(0));
+        assert_eq!(more.visibility_mi, Some(10));
+        assert_eq!(more.cloud_pct, Some(100));
+    }
+
+    #[test]
+    fn a_forecast_without_the_extras_still_parses() {
+        let mut root: serde_json::Value = serde_json::from_str(SEATTLE).unwrap();
+        let cur = root["current_condition"][0].as_object_mut().unwrap();
+        for key in ["pressure", "uvIndex", "visibilityMiles", "cloudcover"] {
+            cur.remove(key);
+        }
+        let more = parse(&root.to_string()).unwrap().now.more;
+        assert_eq!(more, More::default());
+    }
+
+    #[test]
+    fn pressure_reads_in_inches_of_mercury() {
+        assert_eq!(pressure_inhg(999), "29.50");
+        assert_eq!(pressure_inhg(1013), "29.91");
+    }
+
+    #[test]
+    fn uv_has_a_word() {
+        assert_eq!(uv_word(0), "Low");
+        assert_eq!(uv_word(2), "Low");
+        assert_eq!(uv_word(5), "Moderate");
+        assert_eq!(uv_word(7), "High");
+        assert_eq!(uv_word(9), "Very high");
+        assert_eq!(uv_word(11), "Extreme");
+    }
 
     #[test]
     fn a_us_zip_gets_the_country_added() {

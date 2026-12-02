@@ -229,6 +229,8 @@ pub fn parse(hourly_json: &str, spot: &Spot, now_epoch: i64) -> Result<Report, S
         wind_mph: first.wind_mph,
         wind_dir: first.wind_dir.clone(),
         code: code_for(&first.icon, &first.words),
+        // the hourly forecast carries none of these
+        more: Default::default(),
     };
 
     let mut days: Vec<Day> = Vec::new();

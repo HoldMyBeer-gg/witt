@@ -1123,3 +1123,37 @@ async fn the_hour_cards_end_where_the_tiles_and_day_cards_end() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn wide_tiles_carry_the_extra_readings() {
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let text = screen_text(&app_with(170, 44, Status::Ready(report.clone())));
+        for want in [
+            "Pressure 29.50 inHg",
+            "Cloud 100%",
+            "Visibility 10 mi",
+            "UV index 0 Low",
+        ] {
+            assert!(text.contains(want), "no {want:?} in:\n{text}");
+        }
+        // a narrow tile keeps to what it always showed
+        let text = screen_text(&app_with(113, 44, Status::Ready(report)));
+        assert!(!text.contains("UV index"), "{text}");
+        assert!(text.contains("Sunset  04:20 PM"), "{text}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn readings_a_source_does_not_send_are_left_out() {
+    local(async {
+        let mut report = weather::parse(SEATTLE).unwrap();
+        report.now.more = Default::default();
+        let text = screen_text(&app_with(170, 44, Status::Ready(report)));
+        for gone in ["Pressure", "Visibility", "UV index"] {
+            assert!(!text.contains(gone), "{gone:?} in:\n{text}");
+        }
+    })
+    .await;
+}
