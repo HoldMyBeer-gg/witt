@@ -47,6 +47,8 @@ pub struct Report {
     /// Minutes to add to UTC for the time on the wall there. Exact when
     /// the source says; otherwise worked out from the longitude.
     pub utc_offset_min: Option<i32>,
+    /// Latitude and longitude of the place, if known.
+    pub coords: Option<(f64, f64)>,
     /// Which service the forecast came from.
     pub source: String,
 }
@@ -181,6 +183,9 @@ pub fn parse(json: &str) -> Result<Report, String> {
         days,
         local_minute: local_minute(cur, area),
         utc_offset_min: solar_offset(area),
+        coords: number::<f64>(area, "latitude")
+            .ok()
+            .zip(number::<f64>(area, "longitude").ok()),
         source: WTTR.to_string(),
     })
 }
@@ -474,6 +479,7 @@ pub fn first_good(sources: &[Source], place: &str) -> Result<Report, String> {
 pub fn named(mut report: Report, spot: Option<&crate::geo::Spot>) -> Report {
     if let Some(spot) = spot {
         report.place = spot.label.clone();
+        report.coords = Some((spot.lat, spot.lon));
     }
     report
 }
@@ -763,5 +769,24 @@ mod tests {
         assert_eq!(utc_minute_of(3_600 * 5 + 60 * 7 + 59), 5 * 60 + 7);
         // 2026-12-01 17:45 UTC
         assert_eq!(utc_minute_of(1_796_147_100), 17 * 60 + 45);
+    }
+
+    #[test]
+    fn a_forecast_knows_where_its_place_is() {
+        // wttr.in gives the nearest area's position
+        let (lat, lon) = parse(SEATTLE).unwrap().coords.expect("no coords");
+        assert!(
+            (lat - 47.6).abs() < 0.3 && (lon + 122.3).abs() < 0.3,
+            "{lat},{lon}"
+        );
+
+        // a typed place is put where the place lookup found it
+        let spot = crate::geo::Spot {
+            label: "Tacoma, Washington".into(),
+            lat: 47.2529,
+            lon: -122.4443,
+        };
+        let report = named(parse(SEATTLE).unwrap(), Some(&spot));
+        assert_eq!(report.coords, Some((47.2529, -122.4443)));
     }
 }

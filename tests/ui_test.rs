@@ -877,3 +877,131 @@ async fn text_on_the_sky_takes_the_colour_of_the_cloud_behind_each_letter() {
     })
     .await;
 }
+
+/// A radar sweep with one patch of rain 40 km east of the radar.
+fn rain_patch() -> witt::radar::Polar {
+    let mut polar = witt::radar::Polar::empty("KTST", 47.6, -122.3, 2.0, 1.0, 200);
+    for ray in 170..190 {
+        for gate in 34..44 {
+            polar.set(ray, gate, 45.0);
+        }
+    }
+    polar
+}
+
+/// The screen with a forecast already up and a radar that answers `radar`.
+fn radar_app(cols: u16, rows: u16, radar: Result<witt::radar::Polar, String>) -> TestApp {
+    let report = weather::parse(SEATTLE).unwrap();
+    TestApp::new_styled(cols, rows, CSS, move || {
+        Box::new(
+            WeatherScreen::with_status("Seattle", Status::Ready(report))
+                .with_fetcher(offline())
+                .with_radar(Arc::new(move |_lat: f64, _lon: f64| radar.clone())),
+        )
+    })
+}
+
+async fn ctrl(app: &mut TestApp, key: char) {
+    use crossterm::event::KeyModifiers;
+    app.pilot()
+        .press_with_modifiers(KeyCode::Char(key), KeyModifiers::CONTROL)
+        .await;
+}
+
+#[tokio::test]
+async fn a_tall_dashboard_has_a_radar_tile() {
+    local(async {
+        let mut app = radar_app(140, 52, Ok(rain_patch()));
+        let text = wait_for(&mut app, "KTST").await;
+        assert!(text.contains("Radar"), "{text}");
+        // the rest of the dashboard is still there beside it
+        assert!(
+            text.contains("Dewpoint") && text.contains("Next hours"),
+            "{text}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_shorter_dashboard_leaves_the_radar_tile_out() {
+    local(async {
+        let mut app = radar_app(140, 44, Ok(rain_patch()));
+        app.pilot().settle().await;
+        let text = screen_text(&app);
+        assert!(text.contains("Dewpoint"), "{text}");
+        assert!(!text.contains("KTST"), "{text}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ctrl_g_gives_the_radar_the_whole_screen_and_gives_it_back() {
+    local(async {
+        // a window too small for the dashboard still gets the full radar
+        let mut app = radar_app(100, 34, Ok(rain_patch()));
+        app.pilot().settle().await;
+        assert!(screen_text(&app).contains("Today"));
+        ctrl(&mut app, 'g').await;
+        let text = wait_for(&mut app, "KTST").await;
+        assert!(
+            !text.contains("Today") && !text.contains("feels 48°F"),
+            "{text}"
+        );
+        assert!(text.lines().last().unwrap().contains("Radar"), "{text}");
+        ctrl(&mut app, 'g').await;
+        let text = screen_text(&app);
+        assert!(text.contains("Today") && !text.contains("KTST"), "{text}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_place_with_no_radar_says_why() {
+    local(async {
+        let why = "Unable to provide data for requested point 51.5,-0.1";
+        let mut app = radar_app(100, 34, Err(why.into()));
+        ctrl(&mut app, 'g').await;
+        let text = wait_for(&mut app, "No radar").await;
+        assert!(text.contains("Unable to provide data"), "{text}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_menu_at_the_top_switches_features_off_and_on() {
+    local(async {
+        let mut app = radar_app(140, 52, Ok(rain_patch()));
+        let text = wait_for(&mut app, "KTST").await;
+        // the menu shares the top band with the place box
+        let band: String = text.lines().skip(1).take(3).collect::<Vec<_>>().join("\n");
+        for label in ["Hours", "Wind", "Humidity", "Sun", "Days", "Radar"] {
+            assert!(band.contains(label), "no {label} in the menu:\n{band}");
+        }
+        assert!(text.contains("Next hours"));
+
+        // Tab moves from the place box to the first switch, Hours
+        app.pilot().press(KeyCode::Tab).await;
+        app.pilot().press(KeyCode::Char(' ')).await;
+        let text = screen_text(&app);
+        assert!(!text.contains("Next hours"), "{text}");
+        assert!(
+            text.contains("Dewpoint"),
+            "the other tiles should stay:\n{text}"
+        );
+
+        app.pilot().press(KeyCode::Char(' ')).await;
+        assert!(screen_text(&app).contains("Next hours"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_narrow_window_has_no_room_for_the_menu() {
+    local(async {
+        let app = radar_app(100, 34, Ok(rain_patch()));
+        let band: String = screen_text(&app).lines().skip(1).take(3).collect();
+        assert!(!band.contains("Humidity"), "{band}");
+    })
+    .await;
+}

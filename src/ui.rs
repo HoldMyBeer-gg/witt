@@ -13,16 +13,18 @@ use textual_rs::event::keybinding::KeyBinding;
 use textual_rs::event::timer::{TimerId, TimerTick};
 use textual_rs::image::ImageProtocol;
 use textual_rs::reactive::Reactive;
+use textual_rs::widget::checkbox::messages::Changed as Checked;
 use textual_rs::widget::context::AppContext;
 use textual_rs::widget::input::messages::Submitted;
 use textual_rs::widget::{EventPropagation, WidgetId};
-use textual_rs::{Footer, Header, Image, Input, Widget, WorkerResult};
+use textual_rs::{Checkbox, Footer, Header, Image, Input, Widget, WorkerResult};
 
 use textual_rs::canvas::{
     blend_color, braille_cell, braille_dot_index, mcgugan_box, VERTICAL_BLOCKS,
 };
 
 use crate::gfx::{self, Canvas, Phase, Rgb};
+use crate::radar::{self, Polar};
 use crate::weather::{self, Day, Kind, Report};
 
 pub const CSS: &str = r#"
@@ -43,12 +45,36 @@ Footer {
 }
 /* The place box wears the same thin frame and inside colour as the
    cards, and its frame brightens while it has the keyboard. */
+TopBar {
+    height: 3;
+    layout-direction: horizontal;
+}
 Input {
     border: inner #5c6686;
     border-title: "Place";
     background: #1c202c;
     height: 3;
+    flex-grow: 1;
     color: $foreground;
+}
+/* The menu: a row of switches beside the place box. Each one adds or
+   removes a feature by putting a class on the screen. */
+Menu {
+    width: 72;
+    height: 3;
+    layout-direction: vertical;
+}
+MenuGap { height: 1; }
+MenuRow {
+    height: 1;
+    layout-direction: horizontal;
+}
+Toggle {
+    height: 1;
+    width: 12;
+}
+@media (width < 120) {
+    Menu { display: none; }
 }
 Input:focus {
     border: inner #8fa0d8;
@@ -98,7 +124,6 @@ TileRow { height: 9; layout-direction: horizontal; }
 Wind { flex-grow: 1; }
 Humidity { flex-grow: 1; }
 Sun { flex-grow: 1; }
-Ahead { width: 34; }
 @media (min-width: 110) and (min-height: 32) {
     Dashboard { display: flex; }
     WeatherView { display: none; }
@@ -111,11 +136,45 @@ Dashboard DayLines { display: none; }
 @media (min-height: 36) and (max-height: 39) {
     Dashboard DayLines { display: flex; }
 }
-@media (min-width: 130) {
-    Ahead { width: 44; }
-}
+
 WeatherScreen.compact Dashboard { display: none; }
 WeatherScreen.compact WeatherView { display: flex; }
+
+/* The right-hand column of the dashboard: a radar tile over the days
+   ahead, when the window is tall enough for both. */
+DashRight {
+    width: 34;
+    layout-direction: vertical;
+}
+Radar { height: 16; }
+Ahead { flex-grow: 1; }
+@media (min-width: 130) {
+    DashRight { width: 44; }
+}
+@media (max-height: 48) {
+    Dashboard Radar { display: none; }
+}
+
+/* Ctrl+G gives the radar the whole screen. */
+RadarScreen {
+    display: none;
+    flex-grow: 1;
+    layout-direction: vertical;
+}
+RadarFull { flex-grow: 1; }
+WeatherScreen.radar-full RadarScreen { display: flex; }
+WeatherScreen.radar-full Dashboard { display: none; }
+WeatherScreen.radar-full WeatherView { display: none; }
+
+/* What the menu's switches take away. */
+WeatherScreen.no-hours Hours { display: none; }
+WeatherScreen.no-wind Wind { display: none; }
+WeatherScreen.no-humidity Humidity { display: none; }
+WeatherScreen.no-sun Sun { display: none; }
+WeatherScreen.no-days Cards { display: none; }
+WeatherScreen.no-days DayLines { display: none; }
+WeatherScreen.no-days Ahead { display: none; }
+WeatherScreen.no-radar Radar { display: none; }
 "#;
 
 /// What the forecast area is showing.
@@ -126,6 +185,55 @@ pub enum Status {
     Ready(Report),
     Failed(String),
 }
+
+/// What the radar panels are showing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RadarStatus {
+    /// No radar to show, and why.
+    Off(String),
+    Loading,
+    Ready(Arc<RadarShot>),
+    Failed(String),
+}
+
+/// A radar sweep, cleaned of specks, and the place it is shown around.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RadarShot {
+    pub polar: Polar,
+    /// Latitude and longitude of the place at the middle of the picture.
+    pub place: (f64, f64),
+}
+
+/// Something that gets the latest radar sweep for a latitude and
+/// longitude. The app uses [`radar::fetch`]; tests hand in their own.
+pub type RadarFetcher = Arc<dyn Fn(f64, f64) -> Result<Polar, String> + Send + Sync>;
+
+/// How often the radar refreshes itself. Stations finish a new scan
+/// every five to ten minutes.
+pub const RADAR_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// A finished radar fetch, tagged with the spot it was for.
+struct RadarFetched {
+    place: (f64, f64),
+    result: Result<Polar, String>,
+}
+
+/// A switch in the menu was flipped.
+struct FeatureToggled {
+    feature: &'static str,
+    on: bool,
+}
+
+/// The menu's switches: the label shown, and the name the stylesheet
+/// knows the feature by.
+const FEATURES: [(&str, &str); 6] = [
+    ("Hours", "hours"),
+    ("Wind", "wind"),
+    ("Humidity", "humidity"),
+    ("Sun", "sun"),
+    ("Days", "days"),
+    ("Radar", "radar"),
+];
 
 /// How often the forecast refreshes itself.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -174,6 +282,13 @@ static BINDINGS: &[KeyBinding] = &[
         show: true,
     },
     KeyBinding {
+        key: KeyCode::Char('g'),
+        modifiers: KeyModifiers::CONTROL,
+        action: "radar",
+        description: "Radar",
+        show: true,
+    },
+    KeyBinding {
         key: KeyCode::Char('q'),
         modifiers: KeyModifiers::CONTROL,
         action: "quit",
@@ -199,6 +314,13 @@ pub struct WeatherScreen {
     refresh_timer: Cell<Option<TimerId>>,
     /// True while a fetch is on its way.
     busy: Cell<bool>,
+    radar: Arc<Reactive<RadarStatus>>,
+    radar_fetcher: RefCell<RadarFetcher>,
+    /// Whether to fetch the radar at mount for a forecast that was
+    /// handed in. Only when a radar fetcher was handed in too.
+    radar_on_mount: Cell<bool>,
+    radar_timer: Cell<Option<TimerId>>,
+    radar_busy: Cell<bool>,
 }
 
 impl WeatherScreen {
@@ -217,12 +339,64 @@ impl WeatherScreen {
             refresh_every: Cell::new(REFRESH_EVERY),
             refresh_timer: Cell::new(None),
             busy: Cell::new(false),
+            radar: Arc::new(Reactive::new(RadarStatus::Off("No radar yet.".into()))),
+            radar_fetcher: RefCell::new(Arc::new(radar::fetch)),
+            radar_on_mount: Cell::new(false),
+            radar_timer: Cell::new(None),
+            radar_busy: Cell::new(false),
         }
     }
 
-    /// Get forecasts from `fetcher` and not from the network.
+    /// Get radar sweeps from `fetcher` and not from the network, and
+    /// fetch one as soon as the screen is up.
+    pub fn with_radar(self, fetcher: RadarFetcher) -> Self {
+        *self.radar_fetcher.borrow_mut() = fetcher;
+        self.radar_on_mount.set(true);
+        self
+    }
+
+    /// Fetch the radar for the place the forecast is for. A sweep
+    /// already on screen stays until the new one arrives.
+    fn load_radar(&self, ctx: &AppContext) {
+        let Some(id) = self.own_id.get() else { return };
+        let coords = match self.status.get_untracked() {
+            Status::Ready(report) => report.coords,
+            _ => None,
+        };
+        let Some(place) = coords else {
+            self.radar.set(RadarStatus::Off(
+                "No position is known for this place.".into(),
+            ));
+            return;
+        };
+        let showing_this_place = matches!(
+            self.radar.get_untracked(),
+            RadarStatus::Ready(shot) if shot.place == place
+        );
+        if !showing_this_place {
+            self.radar.set(RadarStatus::Loading);
+        }
+        if self.radar_busy.replace(true) {
+            return;
+        }
+        let fetch = self.radar_fetcher.borrow().clone();
+        ctx.run_worker(id, async move {
+            let result = tokio::task::spawn_blocking(move || fetch(place.0, place.1))
+                .await
+                .unwrap_or_else(|e| Err(format!("radar task failed: {e}")));
+            RadarFetched { place, result }
+        });
+    }
+
+    /// Get forecasts from `fetcher` and not from the network. The radar
+    /// stays off the network too: it reports nothing unless
+    /// [`WeatherScreen::with_radar`] gives it a source, before or after.
     pub fn with_fetcher(self, fetcher: Fetcher) -> Self {
         *self.fetcher.borrow_mut() = fetcher;
+        if !self.radar_on_mount.get() {
+            *self.radar_fetcher.borrow_mut() =
+                Arc::new(|_, _| Err("no radar source was given".to_string()));
+        }
         self
     }
 
@@ -281,8 +455,12 @@ impl Widget for WeatherScreen {
     fn on_mounted(&self, id: WidgetId, ctx: &AppContext) {
         let timer = ctx.set_interval(id, self.refresh_every.get());
         self.refresh_timer.set(Some(timer.id()));
+        let timer = ctx.set_interval(id, RADAR_EVERY);
+        self.radar_timer.set(Some(timer.id()));
         if self.fetch_on_mount.get() {
             self.load(ctx, false);
+        } else if self.radar_on_mount.get() {
+            self.load_radar(ctx);
         }
     }
 
@@ -295,10 +473,30 @@ impl Widget for WeatherScreen {
             status: self.status.clone(),
             motion: self.motion.clone(),
             note: self.note.clone(),
+            radar: self.radar.clone(),
         };
         vec![
             Box::new(Header::new("Weather")),
-            Box::new(Input::new("Zip or city, then Enter")),
+            Box::new(Group {
+                name: "TopBar",
+                nodes: vec![
+                    Node::PlaceBox,
+                    Node::Group(
+                        "Menu",
+                        vec![
+                            Node::Group("MenuGap", Vec::new()),
+                            Node::Group(
+                                "MenuRow",
+                                FEATURES
+                                    .iter()
+                                    .map(|&(label, feature)| Node::Toggle(label, feature))
+                                    .collect(),
+                            ),
+                        ],
+                    ),
+                ],
+                shared: shared.clone(),
+            }),
             Box::new(Group {
                 name: "WeatherView",
                 nodes: vec![
@@ -332,10 +530,18 @@ impl Widget for WeatherScreen {
                                     Node::Panel(Part::DayLines),
                                 ],
                             ),
-                            Node::Panel(Part::Ahead),
+                            Node::Group(
+                                "DashRight",
+                                vec![Node::Panel(Part::Radar), Node::Panel(Part::Ahead)],
+                            ),
                         ],
                     ),
                 ],
+                shared: shared.clone(),
+            }),
+            Box::new(Group {
+                name: "RadarScreen",
+                nodes: vec![Node::Panel(Part::RadarFull)],
                 shared,
             }),
             Box::new(Footer),
@@ -357,6 +563,11 @@ impl Widget for WeatherScreen {
                     ctx.toggle_class(id, "compact");
                 }
             }
+            "radar" => {
+                if let Some(id) = self.own_id.get() {
+                    ctx.toggle_class(id, "radar-full");
+                }
+            }
             "quit" => ctx.quit(),
             _ => {}
         }
@@ -373,6 +584,38 @@ impl Widget for WeatherScreen {
             if Some(tick.timer) == self.refresh_timer.get() && !self.busy.get() {
                 self.load(ctx, true);
             }
+            if Some(tick.timer) == self.radar_timer.get() {
+                self.load_radar(ctx);
+            }
+            return EventPropagation::Stop;
+        }
+        if let Some(toggled) = event.downcast_ref::<FeatureToggled>() {
+            if let Some(id) = self.own_id.get() {
+                let class = format!("no-{}", toggled.feature);
+                if toggled.on {
+                    ctx.remove_class(id, &class);
+                } else {
+                    ctx.add_class(id, &class);
+                }
+            }
+            return EventPropagation::Stop;
+        }
+        if let Some(done) = event.downcast_ref::<WorkerResult<RadarFetched>>() {
+            self.radar_busy.set(false);
+            let fetched = &done.value;
+            let current = match self.status.get_untracked() {
+                Status::Ready(report) => report.coords,
+                _ => None,
+            };
+            if current == Some(fetched.place) {
+                self.radar.set(match &fetched.result {
+                    Ok(polar) => RadarStatus::Ready(Arc::new(RadarShot {
+                        polar: polar.despeckled(),
+                        place: fetched.place,
+                    })),
+                    Err(why) => RadarStatus::Failed(why.clone()),
+                });
+            }
             return EventPropagation::Stop;
         }
         if let Some(done) = event.downcast_ref::<WorkerResult<Fetched>>() {
@@ -383,6 +626,7 @@ impl Widget for WeatherScreen {
                     after_fetch(&self.status.get_untracked(), fetched.result.clone());
                 self.status.set(status);
                 self.note.set(note);
+                self.load_radar(ctx);
             }
             return EventPropagation::Stop;
         }
@@ -399,6 +643,7 @@ struct Shared {
     status: Arc<Reactive<Status>>,
     motion: Arc<AtomicBool>,
     note: Arc<Reactive<String>>,
+    radar: Arc<Reactive<RadarStatus>>,
 }
 
 /// One entry in a group: a panel that paints, or a group inside it.
@@ -406,6 +651,10 @@ struct Shared {
 enum Node {
     Panel(Part),
     Group(&'static str, Vec<Node>),
+    /// The box a place is typed into.
+    PlaceBox,
+    /// A menu switch: its label, and the feature it adds or removes.
+    Toggle(&'static str, &'static str),
 }
 
 /// A box of panels that paints nothing itself. Its name is its type in
@@ -434,7 +683,15 @@ impl Widget for Group {
                     note: self.shared.note.clone(),
                     born: Instant::now(),
                     pictures: (0..PICTURES).map(|_| Picture::new()).collect(),
+                    radar: self.shared.radar.clone(),
+                    radar_drawn: RefCell::new(None),
                 }) as Box<dyn Widget>,
+                Node::PlaceBox => Box::new(Input::new("Zip or city, then Enter")),
+                Node::Toggle(label, feature) => Box::new(Toggle {
+                    label,
+                    feature,
+                    own_id: Cell::new(None),
+                }),
                 Node::Group(name, nodes) => Box::new(Group {
                     name,
                     nodes: nodes.clone(),
@@ -442,6 +699,48 @@ impl Widget for Group {
                 }),
             })
             .collect()
+    }
+
+    fn render(&self, _ctx: &AppContext, _area: Rect, _buf: &mut Buffer) {}
+}
+
+/// One switch in the menu. It wraps a checkbox so that a change comes
+/// out saying which feature it was for.
+struct Toggle {
+    label: &'static str,
+    feature: &'static str,
+    own_id: Cell<Option<WidgetId>>,
+}
+
+impl Widget for Toggle {
+    fn widget_type_name(&self) -> &'static str {
+        "Toggle"
+    }
+
+    fn on_mount(&self, id: WidgetId) {
+        self.own_id.set(Some(id));
+    }
+
+    fn on_unmount(&self, _id: WidgetId) {
+        self.own_id.set(None);
+    }
+
+    fn compose(&self) -> Vec<Box<dyn Widget>> {
+        vec![Box::new(Checkbox::new(self.label, true))]
+    }
+
+    fn on_event(&self, event: &dyn std::any::Any, ctx: &AppContext) -> EventPropagation {
+        if let (Some(change), Some(id)) = (event.downcast_ref::<Checked>(), self.own_id.get()) {
+            ctx.post_message(
+                id,
+                FeatureToggled {
+                    feature: self.feature,
+                    on: change.checked,
+                },
+            );
+            return EventPropagation::Stop;
+        }
+        EventPropagation::Continue
     }
 
     fn render(&self, _ctx: &AppContext, _area: Rect, _buf: &mut Buffer) {}
@@ -462,6 +761,9 @@ enum Part {
     Sun,
     /// The days after today, slot by slot.
     Ahead,
+    /// The radar as a dashboard tile, and with the screen to itself.
+    Radar,
+    RadarFull,
 }
 
 /// One block of the forecast.
@@ -475,6 +777,10 @@ struct Panel {
     born: Instant,
     /// The true-pixel pictures this panel can show.
     pictures: Vec<Picture>,
+    radar: Arc<Reactive<RadarStatus>>,
+    /// The radar picture as last drawn, and what it was drawn from, so
+    /// a still sweep is not worked out again on every frame.
+    radar_drawn: RefCell<Option<(u64, Canvas)>>,
 }
 
 /// Pictures a panel may need: the sky, an icon for each day card, or
@@ -541,6 +847,8 @@ impl Widget for Panel {
             Part::Humidity => "Humidity",
             Part::Sun => "Sun",
             Part::Ahead => "Ahead",
+            Part::Radar => "Radar",
+            Part::RadarFull => "RadarFull",
         }
     }
 
@@ -573,6 +881,16 @@ impl Widget for Panel {
             pictures: &self.pictures,
             scale: pixel_scale(ctx),
         };
+        if matches!(self.part, Part::Radar | Part::RadarFull) {
+            let full = self.part == Part::RadarFull;
+            paint_radar(
+                &mut pen,
+                &self.radar.get_untracked(),
+                full,
+                &self.radar_drawn,
+            );
+            return;
+        }
         let report = match self.status.get_untracked() {
             Status::Ready(report) => report,
             Status::Loading(place) if self.part == Part::Hero => {
@@ -613,6 +931,7 @@ impl Widget for Panel {
             Part::Humidity => paint_humidity(&mut pen, &report),
             Part::Sun => paint_sun(&mut pen, &report),
             Part::Ahead => paint_ahead(&mut pen, &report),
+            Part::Radar | Part::RadarFull => {}
         }
     }
 }
@@ -651,6 +970,13 @@ impl Pen<'_> {
     /// picture `slot` as true pixels where the terminal has them, as
     /// half blocks where it has not.
     fn picture(&mut self, slot: usize, canvas: &Canvas, x: u16, y: u16) {
+        self.picture_marked(slot, canvas, x, y, None);
+    }
+
+    /// As [`Pen::picture`], with a `mark` that changes when the canvas
+    /// does, for a big picture the caller already keeps track of. It
+    /// saves reading the whole canvas each frame to see if it changed.
+    fn picture_marked(&mut self, slot: usize, canvas: &Canvas, x: u16, y: u16, mark: Option<u64>) {
         if x >= self.area.width || y >= self.area.height {
             return;
         }
@@ -660,7 +986,7 @@ impl Pen<'_> {
         };
         let cols = (canvas.width() as u16).min(self.area.width - x);
         let rows = (canvas.height().div_ceil(2) as u16).min(self.area.height - y);
-        let mark = canvas.fingerprint();
+        let mark = mark.unwrap_or_else(|| canvas.fingerprint());
         if picture.sent.replace(mark) != mark {
             let (w, h, bytes) = canvas.to_rgba();
             picture.image.set_rgba(w, h, bytes);
@@ -979,6 +1305,114 @@ fn tile(pen: &mut Pen, title: &str) -> Option<(u16, u16, u16, u16)> {
     }
     pen.put(3, 2, title, on_card().add_modifier(Modifier::DIM));
     Some((3, 3, w - 4, h - 3))
+}
+
+/// The colour behind a radar picture.
+const RADAR_BACK: Rgb = (10, 13, 20);
+
+/// How far the radar view reaches from the place to its nearer edge.
+const RADAR_TILE_KM: f32 = 100.0;
+const RADAR_FULL_KM: f32 = 160.0;
+
+/// The radar: map outlines, range rings every 50 km, the sweep, and a
+/// mark where the place is. `full` is the whole-screen view. `drawn`
+/// keeps the finished picture between frames.
+fn paint_radar(
+    pen: &mut Pen,
+    status: &RadarStatus,
+    full: bool,
+    drawn: &RefCell<Option<(u64, Canvas)>>,
+) {
+    let base = pen.base;
+    pen.put(1, 0, "Radar", base.add_modifier(Modifier::BOLD));
+    let shot = match status {
+        RadarStatus::Ready(shot) => shot,
+        RadarStatus::Loading => {
+            pen.put(1, 2, "Loading the radar...", base);
+            return;
+        }
+        RadarStatus::Off(why) => {
+            pen.put(1, 2, why, base.add_modifier(Modifier::DIM));
+            return;
+        }
+        RadarStatus::Failed(why) => {
+            pen.put(1, 2, "No radar for this place.", base);
+            let room = pen.area.width.saturating_sub(2) as usize;
+            let mut y = 3;
+            for line in why.lines() {
+                let (first, second) = gfx::wrap2(line, room);
+                for part in [first, second] {
+                    if !part.is_empty() {
+                        pen.put(1, y, &part, base.add_modifier(Modifier::DIM));
+                        y += 1;
+                    }
+                }
+            }
+            return;
+        }
+    };
+    let (w, h) = (pen.area.width, pen.area.height.saturating_sub(1));
+    if w < 8 || h < 4 {
+        return;
+    }
+    let polar = &shot.polar;
+    let radius = if full { RADAR_FULL_KM } else { RADAR_TILE_KM };
+    let scale = pen.scale.unwrap_or((1, 1));
+
+    // the picture depends on the sweep and on the size it is drawn at
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        // each fetch makes a new shot, so where it lives tells them apart
+        (Arc::as_ptr(shot) as usize, &polar.station, polar.taken).hash(&mut hasher);
+        (w, h, scale, full).hash(&mut hasher);
+        hasher.finish()
+    };
+    let mut drawn = drawn.borrow_mut();
+    if drawn.as_ref().map(|(k, _)| *k) != Some(key) {
+        let mut c = Canvas::scaled(w as usize, h as usize * 2, scale, RADAR_BACK);
+        let centre = radar::offset_km((polar.lat, polar.lon), shot.place);
+        gfx::draw_outlines(&mut c, crate::map::outlines(), shot.place, radius);
+        gfx::draw_rings(&mut c, radius, 50.0);
+        gfx::draw_radar(&mut c, polar, centre, radius);
+        gfx::draw_marker(&mut c);
+        *drawn = Some((key, c));
+    }
+    if let Some((_, canvas)) = drawn.as_ref() {
+        pen.picture_marked(0, canvas, 0, 1, Some(key));
+    }
+
+    // which radar and when, over the top-left corner of the picture
+    let on_map = Style::default()
+        .fg(rgb((214, 222, 240)))
+        .bg(rgb(RADAR_BACK));
+    let caption = match polar.taken {
+        Some(taken) => {
+            let minute = weather::utc_minute_of(taken);
+            format!(
+                " {} {:02}:{:02} UTC ",
+                polar.station,
+                minute / 60,
+                minute % 60
+            )
+        }
+        None => format!(" {} ", polar.station),
+    };
+    pen.put(0, 1, &caption, on_map);
+
+    // the colour scale along the bottom, light to heavy
+    if h >= 6 && w >= 30 {
+        let y = pen.area.height - 1;
+        pen.put(0, y, " light ", on_map);
+        let mut x = 7;
+        for dbz in [12.0, 22.0, 30.0, 40.0, 48.0, 56.0, 68.0] {
+            if let Some(colour) = gfx::dbz_colour(dbz) {
+                pen.put(x, y, "\u{2588}\u{2588}", on_map.fg(rgb(colour)));
+                x += 2;
+            }
+        }
+        pen.put(x, y, " heavy ", on_map);
+    }
 }
 
 /// Which service the forecast came from, and a word about the last
