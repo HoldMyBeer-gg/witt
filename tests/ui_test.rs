@@ -1104,3 +1104,22 @@ async fn the_compact_day_cards_fill_the_width_in_three_equal_columns() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn the_hour_cards_end_where_the_tiles_and_day_cards_end() {
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        for cols in [113, 125, 131, 150, 170, 192, 213, 240] {
+            let text = screen_text(&app_with(cols, 44, Status::Ready(report.clone())));
+            let hours = edges_on_row_with(&text, "Now").1;
+            let tiles = edges_on_row_with(&text, "Breezy").1;
+            let cards = edges_on_row_with(&text, "52° / 45°").1;
+            assert_eq!(hours.last(), tiles.last(), "{cols} columns\n{text}");
+            assert_eq!(tiles.last(), cards.last(), "{cols} columns");
+            // what the left side gives up goes to the days ahead
+            let right = cols as usize - 1 - hours.last().unwrap();
+            assert!(right >= 34, "{cols} columns leave {right} at the right");
+        }
+    })
+    .await;
+}

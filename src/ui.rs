@@ -127,6 +127,21 @@ Dashboard {
 }
 DashBody { flex-grow: 1; layout-direction: horizontal; }
 DashLeft { flex-grow: 1; layout-direction: vertical; }
+/* With room for six hour cards or more, the left column is as wide as a
+   whole number of them (13 columns each, and one of margin), so the
+   hours, the tiles and the day cards all end on one edge. The columns
+   left over go to the right. */
+@media (min-width: 113) {
+    DashLeft { flex-grow: 0; }
+    DashRight { width: auto; flex-grow: 1; }
+}
+@media (min-width: 113) { DashLeft { width: 79; } }
+@media (min-width: 126) { DashLeft { width: 92; } }
+@media (min-width: 149) { DashLeft { width: 105; } }
+@media (min-width: 162) { DashLeft { width: 118; } }
+@media (min-width: 175) { DashLeft { width: 131; } }
+@media (min-width: 188) { DashLeft { width: 144; } }
+@media (min-width: 201) { DashLeft { width: 157; } }
 Hours { height: 10; }
 /* The tiles and the day cards are two rows of one three-column grid,
    so their edges line up whatever the width. */
@@ -159,9 +174,6 @@ DashRight {
 }
 Radar { height: 16; }
 Ahead { flex-grow: 1; }
-@media (min-width: 130) {
-    DashRight { width: 44; }
-}
 @media (max-height: 48) {
     Dashboard Radar { display: none; }
 }
