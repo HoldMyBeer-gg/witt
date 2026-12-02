@@ -996,7 +996,15 @@ fn paint_hours(pen: &mut Pen, report: &Report) {
             weather::hour_label(hour.hour)
         };
         pen.put(x + 1, 2, &centred(label), on.add_modifier(Modifier::BOLD));
-        let dark = !(7..19).contains(&hour.hour);
+        // the card for now goes by the time it is; the rest by their hour
+        let minute = match (i == 0 && day == 0, report.local_minute) {
+            (true, Some(now)) => now,
+            _ => hour.hour * 60,
+        };
+        let dark = report
+            .days
+            .get(day)
+            .is_some_and(|d| weather::is_night(minute, &d.sunrise, &d.sunset));
         let mut icon = pen.canvas(10, 8, CARD_INSIDE);
         gfx::draw_icon(&mut icon, weather::kind_for(hour.code), dark, 0.0, 0.5, 7.0);
         pen.picture(i, &icon, x + 1, 3);

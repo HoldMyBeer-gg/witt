@@ -301,6 +301,16 @@ pub fn humidity_word(pct: u32) -> &'static str {
     }
 }
 
+/// Whether `minute` after midnight is night, going by that day's
+/// sunrise and sunset as the sources write them ("06:43 AM"). Twilight
+/// counts as day. Without sun times, night is before 7 and from 7 on.
+pub fn is_night(minute: u32, sunrise: &str, sunset: &str) -> bool {
+    match (clock_minutes(sunrise), clock_minutes(sunset)) {
+        (Some(up), Some(down)) => crate::gfx::phase(minute, up, down) == crate::gfx::Phase::Night,
+        _ => !(7 * 60..19 * 60).contains(&minute),
+    }
+}
+
 impl Report {
     /// The next `n` three-hour slots, starting with the one in progress,
     /// each with the index of its day.
@@ -665,5 +675,20 @@ mod tests {
         );
         // nothing typed, or the lookup failed: the source's own name stays
         assert_eq!(named(report, None).place, "Seattle, Washington");
+    }
+
+    #[test]
+    fn night_is_told_by_the_sun_not_by_the_clock() {
+        // Baton Rouge in December: the sun is down by 5:03
+        let (up, down) = ("06:43 AM", "05:03 PM");
+        assert!(is_night(18 * 60, up, down), "6pm is after dark there");
+        assert!(is_night(18 * 60 + 36, up, down));
+        assert!(!is_night(12 * 60, up, down));
+        assert!(is_night(3 * 60, up, down));
+        // twilight still counts as day, as it does for the sky
+        assert!(!is_night(17 * 60 + 10, up, down));
+        // with no sun times to go by, fall back on the hour
+        assert!(is_night(22 * 60, "", ""));
+        assert!(!is_night(13 * 60, "", ""));
     }
 }
