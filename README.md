@@ -32,10 +32,19 @@ address. `curl` must be installed; the app uses it to fetch forecasts.
 | Ctrl+D | Switch between the dashboard and the compact screen |
 | Ctrl+G | Give the radar the whole screen, and take it back |
 | Tab, then Space | Move to the menu and switch a feature off or on |
+| Ctrl+S | Save the place on screen, or unsave it. A saved place wears a ★ |
+| Ctrl+F | List the saved places: Enter goes to one, Del drops it, Esc closes |
+| Alt+1 to Alt+9 | Go straight to that saved place |
 | Ctrl+Q | Quit |
 
 `--still` starts with the motion off. The forecast refreshes by itself every
 fifteen minutes, and the old one stays on screen until the new one arrives.
+
+Saved places are kept in a plain text file, one place to a line, that you
+can edit by hand: `~/.config/witt/favorites` on Linux,
+`~/Library/Application Support/witt/favorites` on a Mac and
+`%APPDATA%\\witt\\favorites` on Windows. Set `WITT_FAVORITES` to keep it
+somewhere else.
 
 ## Sizes
 

@@ -64,7 +64,7 @@ Input {
 }
 Input:focus { border: none; }
 /* The saved places: a list that drops down under the place box. */
-ModalScreen { background: transparent; }
+ModalScreen { background: $background; }
 SavedPlaces {
     width: 44;
     height: 14;
@@ -516,7 +516,9 @@ impl Widget for SavedPlaces {
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
                 if let Some(cell) = buf.cell_mut((x, y)) {
-                    cell.set_symbol(" ");
+                    // colours and all: a style laid over the old one
+                    // would keep the ink of the letters that were there
+                    cell.reset();
                     cell.set_style(Style::default().bg(fill));
                 }
             }
