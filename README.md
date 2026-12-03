@@ -43,7 +43,7 @@ fifteen minutes, and the old one stays on screen until the new one arrives.
 Saved places are kept in a plain text file, one place to a line, that you
 can edit by hand: `~/.config/witt/favorites` on Linux,
 `~/Library/Application Support/witt/favorites` on a Mac and
-`%APPDATA%\\witt\\favorites` on Windows. Set `WITT_FAVORITES` to keep it
+`%APPDATA%\witt\favorites` on Windows. Set `WITT_FAVORITES` to keep it
 somewhere else.
 
 ## Sizes
