@@ -1842,3 +1842,39 @@ async fn the_saved_places_hide_what_is_under_them() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn saving_and_unsaving_say_so_at_the_top_left_of_the_banner() {
+    local(async {
+        let file = places_file("flash", "");
+        let (mut app, _) = saving_app(&file);
+        app.pilot().settle().await;
+        ctrl(&mut app, 's').await;
+        let text = wait_for(&mut app, "Saved Seattle, Washington").await;
+        // the banner's first row, hard against its left edge
+        let banner_top = text.lines().position(|l| l.contains('▀')).unwrap();
+        let line = text.lines().nth(banner_top).unwrap();
+        let at = line
+            .chars()
+            .collect::<String>()
+            .find("Saved Seattle")
+            .unwrap_or(99);
+        assert!(
+            line.contains("Saved Seattle, Washington") && at <= 6,
+            "{line}"
+        );
+        // it does not stay
+        let gone = app
+            .pilot()
+            .settle_until(
+                |app| !screen_text(app).contains("Saved Seattle, Washington"),
+                std::time::Duration::from_secs(5),
+            )
+            .await;
+        assert!(gone, "{}", screen_text(&app));
+        // taking it off says so too
+        ctrl(&mut app, 's').await;
+        wait_for(&mut app, "Removed Seattle, Washington").await;
+    })
+    .await;
+}

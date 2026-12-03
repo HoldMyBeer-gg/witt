@@ -424,6 +424,12 @@ const fn saved_key(number: char, action: &'static str) -> KeyBinding {
     }
 }
 
+/// How long a word of confirmation stays on the banner.
+const FLASH_FOR: Duration = Duration::from_millis(2500);
+
+/// A word of confirmation and when it was said. Shared with the view.
+type Flash = Arc<std::sync::Mutex<Option<(String, Instant)>>>;
+
 /// What the list of saved places was closed with: a place to go to, or
 /// nothing.
 struct Chosen(Option<String>);
@@ -561,6 +567,8 @@ pub struct WeatherScreen {
     favorites: Arc<Reactive<Favorites>>,
     /// Where they are kept, if anywhere.
     favorites_file: RefCell<Option<PathBuf>>,
+    /// What a key press just did, for the banner to say for a moment.
+    flash: Flash,
     radar_loop: Arc<AtomicBool>,
     /// True while the older sweeps of a loop are being fetched.
     radar_loop_loading: Arc<AtomicBool>,
@@ -593,6 +601,7 @@ impl WeatherScreen {
             radar: Arc::new(Reactive::new(RadarStatus::Off("No radar yet.".into()))),
             favorites: Arc::new(Reactive::new(Favorites::default())),
             favorites_file: RefCell::new(None),
+            flash: Flash::default(),
             radar_loop: Arc::new(AtomicBool::new(false)),
             radar_loop_loading: Arc::new(AtomicBool::new(false)),
             radar_stale: Arc::new(AtomicBool::new(false)),
@@ -625,11 +634,18 @@ impl WeatherScreen {
             return;
         };
         let mut kept = self.favorites.get_untracked();
-        kept.toggle(&report.place);
-        if let Some(file) = self.favorites_file.borrow().as_ref() {
-            if let Err(why) = favorites::save(file, &kept) {
-                self.note.set(why);
-            }
+        let said = match kept.toggle(&report.place) {
+            true => format!("Saved {}", report.place),
+            false => format!("Removed {}", report.place),
+        };
+        let wrote = match self.favorites_file.borrow().as_ref() {
+            Some(file) => favorites::save(file, &kept),
+            None => Ok(()),
+        };
+        // a key that did something says what, where the eye is
+        let said = wrote.map(|()| said).unwrap_or_else(|why| why);
+        if let Ok(mut flash) = self.flash.lock() {
+            *flash = Some((said, Instant::now()));
         }
         self.favorites.set(kept);
     }
@@ -800,6 +816,7 @@ impl Widget for WeatherScreen {
             radar_loop_loading: self.radar_loop_loading.clone(),
             radar_stale: self.radar_stale.clone(),
             favorites: self.favorites.clone(),
+            flash: self.flash.clone(),
         };
         vec![
             Box::new(Header::new("Weather")),
@@ -1035,6 +1052,7 @@ struct Shared {
     radar_loop_loading: Arc<AtomicBool>,
     radar_stale: Arc<AtomicBool>,
     favorites: Arc<Reactive<Favorites>>,
+    flash: Flash,
 }
 
 /// One entry in a group: a panel that paints, or a group inside it.
@@ -1080,6 +1098,7 @@ impl Widget for Group {
                     radar_loop_loading: self.shared.radar_loop_loading.clone(),
                     radar_stale: self.shared.radar_stale.clone(),
                     favorites: self.shared.favorites.clone(),
+                    flash: self.shared.flash.clone(),
                     radar_drawn: RefCell::new(Vec::new()),
                 }) as Box<dyn Widget>,
                 Node::PlaceBox => Box::new(Input::new("Zip or city, then Enter")),
@@ -1182,6 +1201,7 @@ struct Panel {
     radar_loop_loading: Arc<AtomicBool>,
     radar_stale: Arc<AtomicBool>,
     favorites: Arc<Reactive<Favorites>>,
+    flash: Flash,
     /// Radar pictures already drawn, and what each was drawn from, so a
     /// sweep is worked out once and not on every frame it is shown.
     radar_drawn: RefCell<Vec<(u64, Canvas)>>,
@@ -1331,7 +1351,13 @@ impl Widget for Panel {
         match self.part {
             Part::Hero => {
                 let saved = self.favorites.get_untracked().contains(&report.place);
-                paint_hero(&mut pen, &report, saved, self.clock(ctx))
+                let said = self.flash.lock().ok().and_then(|flash| {
+                    flash
+                        .as_ref()
+                        .filter(|(_, when)| when.elapsed() < FLASH_FOR)
+                        .map(|(said, _)| said.clone())
+                });
+                paint_hero(&mut pen, &report, saved, said.as_deref(), self.clock(ctx))
             }
             Part::Today => {
                 if let Some(today) = report.days.first() {
@@ -1446,7 +1472,7 @@ fn day_label(date: &str) -> String {
 
 /// The sky, the icon, the big temperature and the current readings.
 /// `clock` is the animation time in seconds, None for a still picture.
-fn paint_hero(pen: &mut Pen, report: &Report, saved: bool, clock: Option<f32>) {
+fn paint_hero(pen: &mut Pen, report: &Report, saved: bool, said: Option<&str>, clock: Option<f32>) {
     // drawn for at least six rows; a shorter box clips it
     let hero_rows = pen.area.height.max(6);
     let big_temp = pen.area.width >= gfx::BIG_TEMP_COLS;
@@ -1535,25 +1561,30 @@ fn paint_hero(pen: &mut Pen, report: &Report, saved: bool, clock: Option<f32>) {
         true => format!("{} ★", report.place),
         false => report.place.clone(),
     };
-    let lines = [
-        (first, name.as_str(), true),
-        (first + 2, now.desc.as_str(), true),
-        (first + 3, feels.as_str(), false),
-        (first + 4, wind.as_str(), false),
-        (first + 5, sun.as_str(), false),
+    let mut lines = vec![
+        (text_x, first, name.as_str(), true),
+        (text_x, first + 2, now.desc.as_str(), true),
+        (text_x, first + 3, feels.as_str(), false),
+        (text_x, first + 4, wind.as_str(), false),
+        (text_x, first + 5, sun.as_str(), false),
     ];
-    for (row, text, bold) in lines {
+    // what a key just did, in the top left where the eye goes first
+    let said = said.map(|said| format!(" {said} "));
+    if let Some(said) = &said {
+        lines.push((0, 0, said.as_str(), true));
+    }
+    for (x, row, text, bold) in lines {
         // one ink for the line, and under each letter the sky that is
         // behind it, so a cloud passing through does not leave a box
-        let ink = rgb(gfx::ink_for(clear.cell_colour(text_x, row as usize)));
+        let ink = rgb(gfx::ink_for(clear.cell_colour(x, row as usize)));
         let mut letter = [0u8; 4];
         for (i, ch) in text.chars().enumerate() {
-            let bg = clear.cell_colour(text_x + i, row as usize);
+            let bg = clear.cell_colour(x + i, row as usize);
             let mut style = Style::default().fg(ink).bg(rgb(bg));
             if bold {
                 style = style.add_modifier(Modifier::BOLD);
             }
-            pen.put((text_x + i) as u16, row, ch.encode_utf8(&mut letter), style);
+            pen.put((x + i) as u16, row, ch.encode_utf8(&mut letter), style);
         }
     }
 }
