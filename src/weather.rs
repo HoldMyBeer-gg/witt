@@ -527,7 +527,11 @@ pub fn fetch(place: &str) -> Result<Report, String> {
     let spot = if place.trim().is_empty() {
         None
     } else {
-        crate::geo::find_once(place).ok()
+        let looked_up = crate::geo::find_once(place);
+        if let Some(why) = crate::geo::unknown_zip(place, &looked_up) {
+            return Err(why);
+        }
+        looked_up.ok()
     };
     let nws = |typed: &str| match &spot {
         Some(spot) => crate::nws::fetch_at(spot),

@@ -15,11 +15,31 @@ pub struct Spot {
 pub fn url_for(place: &str) -> String {
     let place = place.trim();
     let name = place.split_whitespace().collect::<Vec<_>>().join("+");
-    let zip = place.len() == 5 && place.bytes().all(|b| b.is_ascii_digit());
-    let country = if zip { "&countryCode=US" } else { "" };
+    let country = if is_zip(place) { "&countryCode=US" } else { "" };
     format!(
         "https://geocoding-api.open-meteo.com/v1/search?name={name}{country}&count=1&language=en&format=json"
     )
+}
+
+/// Five digits: a United States zip code.
+pub fn is_zip(place: &str) -> bool {
+    let place = place.trim();
+    place.len() == 5 && place.bytes().all(|b| b.is_ascii_digit())
+}
+
+const NOT_FOUND: &str = "no place called ";
+
+/// What to tell the user when `place` is a zip and the lookup answered
+/// that there is no such place. A weather source asked for a zip it does
+/// not know answers for the middle of the country, so it must not be
+/// asked. A lookup that failed some other way says nothing either way.
+pub fn unknown_zip(place: &str, looked_up: &Result<Spot, String>) -> Option<String> {
+    match looked_up {
+        Err(why) if is_zip(place) && why.starts_with(NOT_FOUND) => {
+            Some(format!("no US zip code {}", place.trim()))
+        }
+        _ => None,
+    }
 }
 
 /// Read the geocoder's answer. `place` is only for the error text.
@@ -29,7 +49,7 @@ pub fn parse(json: &str, place: &str) -> Result<Spot, String> {
     let hit = root
         .get("results")
         .and_then(|r| r.get(0))
-        .ok_or_else(|| format!("no place called {place}"))?;
+        .ok_or_else(|| format!("{NOT_FOUND}{place}"))?;
     let num = |key: &str| {
         hit.get(key)
             .and_then(Value::as_f64)
@@ -90,6 +110,26 @@ pub fn find_once(place: &str) -> Result<Spot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zip_the_lookup_does_not_know_is_an_error_not_a_guess() {
+        let nothing = parse(r#"{"generationtime_ms":0.1}"#, "11922");
+        assert_eq!(
+            unknown_zip("11922", &nothing).as_deref(),
+            Some("no US zip code 11922")
+        );
+        // a name the lookup misses may still be one a weather source knows
+        let nothing = parse(r#"{"generationtime_ms":0.1}"#, "Springfield Gardens");
+        assert_eq!(unknown_zip("Springfield Gardens", &nothing), None);
+        // a lookup that could not be reached says nothing about the zip
+        assert_eq!(unknown_zip("11922", &Err("timed out".into())), None);
+        // and a zip that was found is fine
+        let found = parse(
+            r#"{"results":[{"name":"Beverly Hills","admin1":"California","latitude":34.09,"longitude":-118.41}]}"#,
+            "90210",
+        );
+        assert_eq!(unknown_zip("90210", &found), None);
+    }
 
     const SEATTLE: &str = include_str!("../tests/fixtures/om_geo_seattle.json");
 
