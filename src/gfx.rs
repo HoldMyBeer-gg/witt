@@ -1050,15 +1050,25 @@ pub fn draw_stars(c: &mut Canvas, offset: f32, t: f32) {
         for x in 0..c.w {
             // which star, if any, has slid to this column
             let from = (x as i64 - whole as i64).rem_euclid(w) as u32;
-            let hash = from.wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663);
-            if hash.is_multiple_of(61) {
+            let mut hash = from.wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663);
+            // stir it, or the stars fall in rows and come out too few
+            hash ^= hash >> 15;
+            hash = hash.wrapping_mul(0x2c1b_3c6d);
+            hash ^= hash >> 12;
+            if hash.is_multiple_of(28) {
                 // each star twinkles on its own beat and never goes out
                 let beat = t * (1.5 + (hash % 5) as f32 * 0.4) + (hash % 13) as f32;
                 let alpha = (0.35 + (hash % 7) as f32 * 0.08) * (0.8 + 0.2 * beat.sin());
                 if scaled {
                     // true pixels can show the part of a pixel it has moved
                     let (sx, sy) = (x as f32 + 0.5 + part, y as f32 + 0.5);
-                    disc(c, sx, sy, 0.42, (255, 255, 255), alpha);
+                    // two in three are small, so a full sky has depth
+                    let r = if (hash / 28).is_multiple_of(3) {
+                        0.42
+                    } else {
+                        0.27
+                    };
+                    disc(c, sx, sy, r, (255, 255, 255), alpha);
                 } else {
                     c.blend(x as i32, y as i32, (255, 255, 255), alpha);
                 }
@@ -1629,6 +1639,15 @@ mod tests {
             biggest > 0 && biggest <= 60,
             "a pixel moved {biggest} levels"
         );
+    }
+
+    #[test]
+    fn a_night_sky_is_well_scattered_with_stars() {
+        let mut c = Canvas::new(100, 16, (0, 0, 0));
+        draw_stars(&mut c, 0.0, 0.0);
+        let lit = c.px.iter().filter(|p| p.0 > 0).count();
+        // about one cell in thirty of the upper two thirds
+        assert!((30..=50).contains(&lit), "{lit} stars");
     }
 
     #[test]
