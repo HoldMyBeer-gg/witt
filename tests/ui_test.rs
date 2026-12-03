@@ -814,11 +814,10 @@ async fn the_place_box_is_the_stock_textual_field() {
         let rows: Vec<&str> = text.lines().collect();
         // rows 1 to 3 are the box: Textual's tall border, whose sides run
         // the full height
-        assert!(
-            rows[1].contains('▔') && rows[1].contains("Place"),
-            "{:?}",
-            rows[1]
-        );
+        assert!(rows[1].contains('▔'), "{:?}", rows[1]);
+        // nothing but the frame above and below the text, so the text
+        // sits in the middle of the box
+        assert!(!rows[1].contains("Place"), "{:?}", rows[1]);
         assert!(rows[3].contains('▁'), "{:?}", rows[3]);
         let buf = app.buffer();
         for y in 1..=3 {

@@ -49,11 +49,8 @@ TopBar {
     height: 3;
     layout-direction: horizontal;
 }
-/* The place box is the stock Input: only its title and width are set. */
-Input {
-    border-title: "Place";
-    flex-grow: 1;
-}
+/* The place box is the stock Input, as wide as there is room for. */
+Input { flex-grow: 1; }
 /* The menu: a row of switches beside the place box. Each one adds or
    removes a feature by putting a class on the screen. */
 Menu {
