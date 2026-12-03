@@ -832,8 +832,15 @@ pub fn dbz_colour(dbz: f32) -> Option<Rgb> {
 
 /// Km across one logical pixel when `radius_km` reaches from the middle
 /// of the canvas to its nearer edge.
-fn km_per_pixel(c: &Canvas, radius_km: f32) -> f32 {
-    2.0 * radius_km / (c.w.min(c.h).max(1) as f32)
+/// How many km one logical pixel covers, across and down, for a view
+/// reaching `radius_km` to its nearer edge. The two differ on a true
+/// pixel canvas, where a logical pixel is half a character cell and a
+/// cell is rarely exactly twice as tall as it is wide.
+fn km_per_pixel(c: &Canvas, radius_km: f32) -> (f32, f32) {
+    let (sx, sy) = (c.sx as f32, c.dots_down());
+    let (dots_w, dots_h) = (c.w as f32 * sx, c.h as f32 * sy);
+    let per_dot = 2.0 * radius_km / dots_w.min(dots_h).max(1.0);
+    (per_dot * sx, per_dot * sy)
 }
 
 /// Paint a radar sweep. `centre` is how far east and north of the radar
@@ -844,14 +851,14 @@ pub fn draw_radar(c: &mut Canvas, polar: &crate::radar::Polar, centre: (f32, f32
     if c.w == 0 || c.h == 0 || radius_km <= 0.0 {
         return;
     }
-    let kpp = km_per_pixel(c, radius_km);
+    let (kx, ky) = km_per_pixel(c, radius_km);
     let (sx, sy) = (c.sx as f32, c.dots_down());
     let (mid_x, mid_y) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
     let row = c.w * c.sx;
     for py in 0..c.rows() {
-        let north = centre.1 - ((py as f32 + 0.5) / sy - mid_y) * kpp;
+        let north = centre.1 - ((py as f32 + 0.5) / sy - mid_y) * ky;
         for px in 0..row {
-            let east = centre.0 + ((px as f32 + 0.5) / sx - mid_x) * kpp;
+            let east = centre.0 + ((px as f32 + 0.5) / sx - mid_x) * kx;
             let range = (east * east + north * north).sqrt();
             let bearing = east.atan2(north).to_degrees();
             if let Some(colour) = polar.at(bearing, range).and_then(dbz_colour) {
@@ -873,16 +880,16 @@ pub fn draw_outlines(
     if c.w == 0 || c.h == 0 || radius_km <= 0.0 {
         return;
     }
-    let kpp = km_per_pixel(c, radius_km);
+    let (kx, ky) = km_per_pixel(c, radius_km);
     let (mid_x, mid_y) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
     // how far the view reaches in degrees, with a little to spare
-    let reach_km = (c.w.max(c.h) as f32 / 2.0) * kpp * 1.1;
+    let reach_km = (c.w as f32 * kx).max(c.h as f32 * ky) / 2.0 * 1.1;
     let north_south = reach_km / 110.57;
     let east_west = reach_km / (111.32 * (origin.0 as f32).to_radians().cos().abs().max(0.1));
     let (lat, lon) = (origin.0 as f32, origin.1 as f32);
     let place = |point: (f32, f32)| {
         let (east, north) = crate::radar::offset_km(origin, (point.0 as f64, point.1 as f64));
-        (mid_x + east / kpp, mid_y - north / kpp)
+        (mid_x + east / kx, mid_y - north / ky)
     };
     let (w, h) = (c.w as f32, c.h as f32);
     for ring in rings {
@@ -921,17 +928,17 @@ pub fn draw_rings(c: &mut Canvas, radius_km: f32, every_km: f32) {
     if c.w == 0 || c.h == 0 || radius_km <= 0.0 || every_km <= 0.0 {
         return;
     }
-    let kpp = km_per_pixel(c, radius_km);
+    let (kx, ky) = km_per_pixel(c, radius_km);
     let (sx, sy) = (c.sx as f32, c.dots_down());
     let (mid_x, mid_y) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
     let row = c.w * c.sx;
     // about a third of a logical pixel thick, and never thinner than one
     // real dot, or a coarse canvas would miss it between dots
-    let half = (0.17 * kpp).max(0.55 * kpp / sx.min(sy));
+    let half = (0.17 * kx.min(ky)).max(0.55 * kx / sx);
     for py in 0..c.rows() {
-        let dy = ((py as f32 + 0.5) / sy - mid_y) * kpp;
+        let dy = ((py as f32 + 0.5) / sy - mid_y) * ky;
         for px in 0..row {
-            let dx = ((px as f32 + 0.5) / sx - mid_x) * kpp;
+            let dx = ((px as f32 + 0.5) / sx - mid_x) * kx;
             let range = (dx * dx + dy * dy).sqrt();
             let nearest = (range / every_km).round() * every_km;
             if nearest > 0.0 && (range - nearest).abs() <= half {
@@ -1648,6 +1655,59 @@ mod tests {
         let lit = c.px.iter().filter(|p| p.0 > 0).count();
         // about one cell in thirty of the upper two thirds
         assert!((30..=50).contains(&lit), "{lit} stars");
+    }
+
+    #[test]
+    fn range_rings_are_round_whatever_the_shape_of_a_cell() {
+        // a cell 8 dots by 19: half a cell is not a square
+        for cell in [(8, 19), (10, 20), (9, 23), (1, 2)] {
+            let back = (0, 0, 0);
+            let mut c = Canvas::for_cells(60, 60, cell, back);
+            draw_rings(&mut c, 100.0, 50.0);
+            let row = c.w * c.sx;
+            let (mid_x, mid_y) = (row / 2, c.rows() / 2);
+            // from the middle out to the first ring, in real dots
+            let right = (mid_x..row)
+                .find(|x| c.px[mid_y * row + x] != back)
+                .unwrap()
+                - mid_x;
+            let down = (mid_y..c.rows())
+                .find(|y| c.px[y * row + mid_x] != back)
+                .unwrap()
+                - mid_y;
+            let off = (right as f32 - down as f32).abs() / right as f32;
+            assert!(off < 0.04, "{cell:?}: {right} dots across, {down} down");
+        }
+    }
+
+    #[test]
+    fn the_coast_and_the_rain_share_the_rings_scale() {
+        let cell = (8, 19);
+        // rain 50 km due north and 50 km due east of the middle
+        let mut polar = crate::radar::Polar::empty("KTST", 40.0, -100.0, 0.0, 1.0, 100);
+        for ray in [0, 180] {
+            polar.set(ray, 50, 45.0);
+        }
+        let mut c = Canvas::for_cells(60, 60, cell, (0, 0, 0));
+        draw_radar(&mut c, &polar, (0.0, 0.0), 100.0);
+        let row = c.w * c.sx;
+        let lit: Vec<(usize, usize)> = (0..c.rows())
+            .flat_map(|y| (0..row).map(move |x| (x, y)))
+            .filter(|(x, y)| c.px[y * row + x] != (0, 0, 0))
+            .collect();
+        let (mid_x, mid_y) = (row as f32 / 2.0, c.rows() as f32 / 2.0);
+        let east = lit
+            .iter()
+            .map(|(x, _)| *x as f32 - mid_x)
+            .fold(0.0, f32::max);
+        let north = lit
+            .iter()
+            .map(|(_, y)| mid_y - *y as f32)
+            .fold(0.0, f32::max);
+        assert!(
+            (east - north).abs() / east < 0.06,
+            "{east} dots east, {north} north"
+        );
     }
 
     #[test]

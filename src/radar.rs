@@ -136,14 +136,30 @@ impl Polar {
             shape.gate_interval_km() as f32,
             shape.gate_count(),
         );
+        let mut sent = vec![false; RAYS];
         for radial in sweep.radials() {
             let Some(moment) = radial.reflectivity() else {
                 continue;
             };
             let ray = Self::ray(radial.azimuth_angle_degrees());
+            sent[ray] = true;
             for (gate, value) in moment.iter().enumerate() {
                 if let MomentValue::Value(dbz) = value {
                     polar.set(ray, gate, dbz);
+                }
+            }
+        }
+        // some radars send one beam a degree, not two, and each of those
+        // is a degree wide: it fills the ray beside it, or the picture
+        // comes out striped
+        if sent.iter().filter(|s| **s).count() <= RAYS * 5 / 8 {
+            let gates = polar.gates;
+            for ray in 0..RAYS {
+                let from = (ray + RAYS - 1) % RAYS;
+                if !sent[ray] && sent[from] {
+                    polar
+                        .dbz
+                        .copy_within(from * gates..(from + 1) * gates, ray * gates);
                 }
             }
         }
@@ -528,6 +544,47 @@ mod tests {
         // west: 60 dBZ in the last gate
         assert_eq!(p.at(270.3, 2.875), Some(60.0));
         assert_eq!(p.strongest(), Some(60.0));
+    }
+
+    #[test]
+    fn a_radar_that_sends_one_beam_a_degree_leaves_no_gaps() {
+        let radials = (0..360)
+            .map(|deg| radial(deg as f32 + 0.5, (1, 0.5), vec![0, 166, 166, 166]))
+            .collect();
+        let sweep = Sweep::new(1, radials).unwrap();
+        let p = Polar::from_sweep(&sweep, "PACG", 56.85, -135.53).unwrap();
+        // every half degree all the way round has rain in it
+        for half in 0..720 {
+            let bearing = half as f32 * 0.5 + 0.25;
+            assert_eq!(
+                p.at(bearing, 2.625),
+                Some(50.0),
+                "nothing at {bearing} degrees"
+            );
+        }
+    }
+
+    #[test]
+    fn a_radar_that_sends_two_beams_a_degree_is_left_as_it_came() {
+        // one beam only: its neighbours stay empty
+        let sweep = Sweep::new(
+            1,
+            (0..720)
+                .map(|half| {
+                    let gates = if half == 180 {
+                        vec![0, 166, 166, 166]
+                    } else {
+                        vec![0, 0, 0, 0]
+                    };
+                    radial(half as f32 * 0.5 + 0.25, (1, 0.5), gates)
+                })
+                .collect(),
+        )
+        .unwrap();
+        let p = Polar::from_sweep(&sweep, "KTST", 40.0, -100.0).unwrap();
+        assert_eq!(p.at(90.25, 2.625), Some(50.0));
+        assert_eq!(p.at(90.75, 2.625), None);
+        assert_eq!(p.at(89.75, 2.625), None);
     }
 
     #[test]
