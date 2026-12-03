@@ -14,12 +14,81 @@ pub struct Spot {
 /// The geocoder address for what the user typed.
 pub fn url_for(place: &str) -> String {
     let place = place.trim();
-    let name = place.split_whitespace().collect::<Vec<_>>().join("+");
+    // the lookup takes a name alone; what follows a comma chooses among
+    // the places of that name, in `parse`
+    let name = place.split(',').next().unwrap_or(place);
+    let name = name.split_whitespace().collect::<Vec<_>>().join("+");
     let country = if is_zip(place) { "&countryCode=US" } else { "" };
     format!(
-        "https://geocoding-api.open-meteo.com/v1/search?name={name}{country}&count=1&language=en&format=json"
+        "https://geocoding-api.open-meteo.com/v1/search?name={name}{country}&count=10&language=en&format=json"
     )
 }
+
+/// What to look up for what was typed: a US state means its capital.
+pub fn settled(place: &str) -> String {
+    let typed = place.split_whitespace().collect::<Vec<_>>().join(" ");
+    match STATES
+        .iter()
+        .find(|(state, _)| state.eq_ignore_ascii_case(&typed))
+    {
+        Some((state, capital)) => format!("{capital}, {state}"),
+        None => typed,
+    }
+}
+
+/// The states and their capitals. The place lookup knows towns, not
+/// states: asked for one it answers with a park or a village abroad.
+/// Left out are the names that are a well known city first: New York,
+/// Washington, and Georgia, which is also a country.
+const STATES: [(&str, &str); 47] = [
+    ("Alabama", "Montgomery"),
+    ("Alaska", "Juneau"),
+    ("Arizona", "Phoenix"),
+    ("Arkansas", "Little Rock"),
+    ("California", "Sacramento"),
+    ("Colorado", "Denver"),
+    ("Connecticut", "Hartford"),
+    ("Delaware", "Dover"),
+    ("Florida", "Tallahassee"),
+    ("Hawaii", "Honolulu"),
+    ("Idaho", "Boise"),
+    ("Illinois", "Springfield"),
+    ("Indiana", "Indianapolis"),
+    ("Iowa", "Des Moines"),
+    ("Kansas", "Topeka"),
+    ("Kentucky", "Frankfort"),
+    ("Louisiana", "Baton Rouge"),
+    ("Maine", "Augusta"),
+    ("Maryland", "Annapolis"),
+    ("Massachusetts", "Boston"),
+    ("Michigan", "Lansing"),
+    ("Minnesota", "Saint Paul"),
+    ("Mississippi", "Jackson"),
+    ("Missouri", "Jefferson City"),
+    ("Montana", "Helena"),
+    ("Nebraska", "Lincoln"),
+    ("Nevada", "Carson City"),
+    ("New Hampshire", "Concord"),
+    ("New Jersey", "Trenton"),
+    ("New Mexico", "Santa Fe"),
+    ("North Carolina", "Raleigh"),
+    ("North Dakota", "Bismarck"),
+    ("Ohio", "Columbus"),
+    ("Oklahoma", "Oklahoma City"),
+    ("Oregon", "Salem"),
+    ("Pennsylvania", "Harrisburg"),
+    ("Rhode Island", "Providence"),
+    ("South Carolina", "Columbia"),
+    ("South Dakota", "Pierre"),
+    ("Tennessee", "Nashville"),
+    ("Texas", "Austin"),
+    ("Utah", "Salt Lake City"),
+    ("Vermont", "Montpelier"),
+    ("Virginia", "Richmond"),
+    ("West Virginia", "Charleston"),
+    ("Wisconsin", "Madison"),
+    ("Wyoming", "Cheyenne"),
+];
 
 /// Five digits: a United States zip code.
 pub fn is_zip(place: &str) -> bool {
@@ -46,10 +115,23 @@ pub fn unknown_zip(place: &str, looked_up: &Result<Spot, String>) -> Option<Stri
 pub fn parse(json: &str, place: &str) -> Result<Spot, String> {
     let root: Value =
         serde_json::from_str(json).map_err(|_| "the place lookup sent nonsense".to_string())?;
-    let hit = root
-        .get("results")
-        .and_then(|r| r.get(0))
+    let hits = root.get("results").and_then(Value::as_array);
+    let first = hits
+        .and_then(|hits| hits.first())
         .ok_or_else(|| format!("{NOT_FOUND}{place}"))?;
+    // "Paris, Texas": the one whose state or country is what follows
+    // the comma, if there is one
+    let region = place.split_once(',').map(|(_, region)| region.trim());
+    let in_region = |hit: &&Value| {
+        ["admin1", "country", "country_code"].iter().any(|key| {
+            hit.get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|have| region.is_some_and(|want| have.eq_ignore_ascii_case(want)))
+        })
+    };
+    let hit = hits
+        .and_then(|hits| hits.iter().find(in_region))
+        .unwrap_or(first);
     let num = |key: &str| {
         hit.get(key)
             .and_then(Value::as_f64)
@@ -129,6 +211,42 @@ mod tests {
             "90210",
         );
         assert_eq!(unknown_zip("90210", &found), None);
+    }
+
+    #[test]
+    fn a_state_means_its_capital() {
+        assert_eq!(settled("North Dakota"), "Bismarck, North Dakota");
+        assert_eq!(settled("  texas "), "Austin, Texas");
+        assert_eq!(settled("new   mexico"), "Santa Fe, New Mexico");
+        // a city is left alone, and so are names that are a city first
+        assert_eq!(settled("Seattle"), "Seattle");
+        assert_eq!(settled("New York"), "New York");
+        assert_eq!(settled("Washington"), "Washington");
+        assert_eq!(settled("90210"), "90210");
+    }
+
+    #[test]
+    fn a_region_after_a_comma_picks_among_namesakes() {
+        let paris = r#"{"results":[
+            {"name":"Paris","admin1":"Ile-de-France","country":"France","latitude":48.85,"longitude":2.35},
+            {"name":"Paris","admin1":"Texas","country":"United States","latitude":33.66,"longitude":-95.55}]}"#;
+        assert_eq!(parse(paris, "Paris").unwrap().label, "Paris, Ile-de-France");
+        assert_eq!(parse(paris, "Paris, texas").unwrap().label, "Paris, Texas");
+        assert_eq!(
+            parse(paris, "Paris, France").unwrap().label,
+            "Paris, Ile-de-France"
+        );
+        // a region nobody has falls back to the first
+        assert_eq!(
+            parse(paris, "Paris, Mars").unwrap().label,
+            "Paris, Ile-de-France"
+        );
+        // only the name goes to the lookup, and it is asked for namesakes
+        let url = url_for("Bismarck, North Dakota");
+        assert!(
+            url.contains("name=Bismarck&") && url.contains("count=10"),
+            "{url}"
+        );
     }
 
     const SEATTLE: &str = include_str!("../tests/fixtures/om_geo_seattle.json");

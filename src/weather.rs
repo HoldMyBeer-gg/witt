@@ -524,6 +524,8 @@ pub fn named(mut report: Report, spot: Option<&crate::geo::Spot>) -> Report {
 /// typed place is looked up once, for its name and for the service that
 /// needs coordinates.
 pub fn fetch(place: &str) -> Result<Report, String> {
+    // every source is asked for the same place: a state's capital
+    let place = &crate::geo::settled(place);
     let spot = if place.trim().is_empty() {
         None
     } else {
