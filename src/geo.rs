@@ -36,6 +36,80 @@ pub fn settled(place: &str) -> String {
     }
 }
 
+/// What a region after a comma may be called in the lookup's answers,
+/// likeliest first: "TX" is Texas, "UK" is GB, and anything is itself.
+fn region_names(region: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some((_, state)) = POSTAL
+        .iter()
+        .find(|(code, _)| code.eq_ignore_ascii_case(region))
+    {
+        names.push(state.to_string());
+    }
+    match region.to_ascii_lowercase().as_str() {
+        "uk" | "britain" | "great britain" => names.push("GB".to_string()),
+        "usa" | "america" => names.push("US".to_string()),
+        _ => {}
+    }
+    names.push(region.to_string());
+    names
+}
+
+/// The two letters the post office gives each state.
+const POSTAL: [(&str, &str); 51] = [
+    ("AL", "Alabama"),
+    ("AK", "Alaska"),
+    ("AZ", "Arizona"),
+    ("AR", "Arkansas"),
+    ("CA", "California"),
+    ("CO", "Colorado"),
+    ("CT", "Connecticut"),
+    ("DE", "Delaware"),
+    ("DC", "District of Columbia"),
+    ("FL", "Florida"),
+    ("GA", "Georgia"),
+    ("HI", "Hawaii"),
+    ("ID", "Idaho"),
+    ("IL", "Illinois"),
+    ("IN", "Indiana"),
+    ("IA", "Iowa"),
+    ("KS", "Kansas"),
+    ("KY", "Kentucky"),
+    ("LA", "Louisiana"),
+    ("ME", "Maine"),
+    ("MD", "Maryland"),
+    ("MA", "Massachusetts"),
+    ("MI", "Michigan"),
+    ("MN", "Minnesota"),
+    ("MS", "Mississippi"),
+    ("MO", "Missouri"),
+    ("MT", "Montana"),
+    ("NE", "Nebraska"),
+    ("NV", "Nevada"),
+    ("NH", "New Hampshire"),
+    ("NJ", "New Jersey"),
+    ("NM", "New Mexico"),
+    ("NY", "New York"),
+    ("NC", "North Carolina"),
+    ("ND", "North Dakota"),
+    ("OH", "Ohio"),
+    ("OK", "Oklahoma"),
+    ("OR", "Oregon"),
+    ("PA", "Pennsylvania"),
+    ("RI", "Rhode Island"),
+    ("SC", "South Carolina"),
+    ("SD", "South Dakota"),
+    ("TN", "Tennessee"),
+    ("TX", "Texas"),
+    ("UT", "Utah"),
+    ("VT", "Vermont"),
+    ("VA", "Virginia"),
+    ("WA", "Washington"),
+    ("WV", "West Virginia"),
+    ("WI", "Wisconsin"),
+    ("WY", "Wyoming"),
+];
+
 /// The states and their capitals. The place lookup knows towns, not
 /// states: asked for one it answers with a park or a village abroad.
 /// Left out are the names that are a well known city first: New York,
@@ -121,17 +195,30 @@ pub fn parse(json: &str, place: &str) -> Result<Spot, String> {
         .ok_or_else(|| format!("{NOT_FOUND}{place}"))?;
     // "Paris, Texas": the one whose state or country is what follows
     // the comma, if there is one
-    let region = place.split_once(',').map(|(_, region)| region.trim());
-    let in_region = |hit: &&Value| {
-        ["admin1", "country", "country_code"].iter().any(|key| {
-            hit.get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|have| region.is_some_and(|want| have.eq_ignore_ascii_case(want)))
-        })
+    let region = place
+        .split_once(',')
+        .map(|(_, region)| region.trim())
+        .filter(|region| !region.is_empty());
+    let hit = match region {
+        None => first,
+        Some(region) => {
+            let in_region = |want: &str| {
+                hits.into_iter().flatten().find(|hit| {
+                    ["admin1", "country", "country_code"].iter().any(|key| {
+                        hit.get(key)
+                            .and_then(Value::as_str)
+                            .is_some_and(|have| have.eq_ignore_ascii_case(want))
+                    })
+                })
+            };
+            // none of them there: say so, and not the first of the name,
+            // which would put the wrong town's name on the forecast
+            region_names(region)
+                .iter()
+                .find_map(|want| in_region(want))
+                .ok_or_else(|| format!("{NOT_FOUND}{place}"))?
+        }
     };
-    let hit = hits
-        .and_then(|hits| hits.iter().find(in_region))
-        .unwrap_or(first);
     let num = |key: &str| {
         hit.get(key)
             .and_then(Value::as_f64)
@@ -237,11 +324,24 @@ mod tests {
             parse(paris, "Paris, France").unwrap().label,
             "Paris, Ile-de-France"
         );
-        // a region nobody has falls back to the first
+        // a state may be its two letters, and a country its short name
+        assert_eq!(parse(paris, "Paris, TX").unwrap().label, "Paris, Texas");
+        assert_eq!(parse(paris, "paris,tx").unwrap().label, "Paris, Texas");
+        let london = r#"{"results":[
+            {"name":"London","admin1":"Ontario","country":"Canada","country_code":"CA","latitude":42.98,"longitude":-81.23},
+            {"name":"London","admin1":"England","country":"United Kingdom","country_code":"GB","latitude":51.51,"longitude":-0.13}]}"#;
         assert_eq!(
-            parse(paris, "Paris, Mars").unwrap().label,
-            "Paris, Ile-de-France"
+            parse(london, "London, UK").unwrap().label,
+            "London, England"
         );
+        assert_eq!(
+            parse(london, "London, GB").unwrap().label,
+            "London, England"
+        );
+        // a region none of them is in is no place at all: better that
+        // than the wrong Paris under the right weather
+        let nowhere = parse(paris, "Paris, Mars").unwrap_err();
+        assert!(nowhere.starts_with(NOT_FOUND), "{nowhere}");
         // only the name goes to the lookup, and it is asked for namesakes
         let url = url_for("Bismarck, North Dakota");
         assert!(

@@ -154,17 +154,19 @@ impl Polar {
         }
         // a ray no beam landed in takes its neighbour's: some radars
         // send one beam a degree, not two, and any radar's aim wanders.
-        // Left empty, it is a black stripe through the rain
+        // Left empty, it is a black stripe through the rain. The ray
+        // after it comes first: a beam a degree wide lands in the later
+        // half of the degree it covers
         let gates = polar.gates;
         for ray in 0..RAYS {
             if sent[ray] {
                 continue;
             }
             let (before, after) = ((ray + RAYS - 1) % RAYS, (ray + 1) % RAYS);
-            let from = if sent[before] {
-                before
-            } else if sent[after] {
+            let from = if sent[after] {
                 after
+            } else if sent[before] {
+                before
             } else {
                 continue;
             };
@@ -585,6 +587,28 @@ mod tests {
                 "nothing at {bearing} degrees"
             );
         }
+    }
+
+    #[test]
+    fn a_beam_a_degree_wide_fills_its_own_degree() {
+        // one beam a degree, and rain in the one aimed at 10.5 only:
+        // it covers 10 to 11, not 10.5 to 11.5
+        let radials = (0..360)
+            .map(|deg| {
+                let gates = if deg == 10 {
+                    vec![0, 166, 166, 166]
+                } else {
+                    vec![0, 0, 0, 0]
+                };
+                radial(deg as f32 + 0.5, (1, 0.5), gates)
+            })
+            .collect();
+        let p =
+            Polar::from_sweep(&Sweep::new(1, radials).unwrap(), "PACG", 56.85, -135.53).unwrap();
+        assert_eq!(p.at(10.25, 2.625), Some(50.0));
+        assert_eq!(p.at(10.75, 2.625), Some(50.0));
+        assert_eq!(p.at(11.25, 2.625), None);
+        assert_eq!(p.at(9.75, 2.625), None);
     }
 
     #[test]

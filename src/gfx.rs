@@ -393,6 +393,18 @@ fn glow(c: &mut Canvas, cx: f32, cy: f32, r: f32, colour: Rgb, alpha: f32) {
     }
 }
 
+/// Where ray `k` of the sun's eight starts and ends, in logical pixels
+/// that are `tall` times as tall as wide: the rays stand in a circle of
+/// real dots round the disc, which is round in real dots too.
+fn sun_ray(cx: f32, cy: f32, r: f32, tall: f32, k: usize, spin: f32) -> ((f32, f32), (f32, f32)) {
+    let a = k as f32 * std::f32::consts::FRAC_PI_4 + spin;
+    let (s, co) = a.sin_cos();
+    (
+        (cx + co * r * 1.5, cy + s * r * 1.5 / tall),
+        (cx + co * r * 2.0, cy + s * r * 2.0 / tall),
+    )
+}
+
 /// The sun, its rays turned `t` seconds round and its glow breathing.
 fn sun(c: &mut Canvas, cx: f32, cy: f32, r: f32, t: f32) {
     let gold = (255, 205, 64);
@@ -404,18 +416,10 @@ fn sun(c: &mut Canvas, cx: f32, cy: f32, r: f32, t: f32) {
         (255, 226, 130),
         0.22,
     );
-    let spin = t * 0.12;
+    let (spin, tall) = (t * 0.12, c.tallness());
     for k in 0..8 {
-        let a = k as f32 * std::f32::consts::FRAC_PI_4 + spin;
-        let (s, co) = a.sin_cos();
-        stroke(
-            c,
-            (cx + co * r * 1.5, cy + s * r * 1.5),
-            (cx + co * r * 2.0, cy + s * r * 2.0),
-            r * 0.3,
-            gold,
-            0.9,
-        );
+        let (from, to) = sun_ray(cx, cy, r, tall, k, spin);
+        stroke(c, from, to, r * 0.3, gold, 0.9);
     }
     disc(c, cx, cy, r, gold, 1.0);
     disc(
@@ -837,8 +841,6 @@ pub fn dbz_colour(dbz: f32) -> Option<Rgb> {
     Some(STOPS[STOPS.len() - 1].1)
 }
 
-/// Km across one logical pixel when `radius_km` reaches from the middle
-/// of the canvas to its nearer edge.
 /// How many km one logical pixel covers, across and down, for a view
 /// reaching `radius_km` to its nearer edge. The two differ on a true
 /// pixel canvas, where a logical pixel is half a character cell and a
@@ -1053,7 +1055,7 @@ pub fn draw_fall_layer(c: &mut Canvas, fall: &Fall, t: f32, depth: Depth) {
     }
 }
 
-/// Scatter a fixed pattern of stars over the upper two thirds, slid
+/// Scatter a fixed pattern of stars over the whole canvas, slid
 /// `offset` logical pixels to the right and wrapping round, twinkling
 /// as they are `t` seconds in.
 pub fn draw_stars(c: &mut Canvas, offset: f32, t: f32) {
@@ -1681,6 +1683,24 @@ mod tests {
             lit.iter().map(|p| p.0).max().unwrap() - lit.iter().map(|p| p.0).min().unwrap();
         let down = lit.iter().map(|p| p.1).max().unwrap() - lit.iter().map(|p| p.1).min().unwrap();
         (across + 1, down + 1)
+    }
+
+    #[test]
+    fn the_suns_rays_stand_as_far_off_above_as_beside() {
+        // a cell 8 dots by 19: a logical pixel is 8 dots by 9.5
+        let tall = 9.5 / 8.0;
+        // the ray pointing right, and the one pointing down
+        let (right, _) = sun_ray(20.0, 20.0, 6.0, tall, 0, 0.0);
+        let (down, _) = sun_ray(20.0, 20.0, 6.0, tall, 2, 0.0);
+        let across_dots = (right.0 - 20.0) * 8.0;
+        let down_dots = (down.1 - 20.0) * 9.5;
+        assert!(
+            (across_dots - down_dots).abs() < 0.01,
+            "{across_dots} across, {down_dots} down"
+        );
+        // square pixels are left as they were
+        let (down, _) = sun_ray(20.0, 20.0, 6.0, 1.0, 2, 0.0);
+        assert!((down.1 - 29.0).abs() < 1e-4);
     }
 
     #[test]

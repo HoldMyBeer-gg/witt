@@ -191,13 +191,56 @@ pub fn key_time(key: &str) -> Option<i64> {
     Some(crate::radar::days_from_civil(y, mo, d) * 86_400 + h * 3_600 + mi * 60)
 }
 
+/// Places a composite has shown to be beyond the radars, so the next
+/// refresh does not download one to learn it again.
+#[derive(Default)]
+pub struct Outside {
+    known: std::sync::Mutex<Vec<((i64, i64), std::time::Instant)>>,
+}
+
+impl Outside {
+    /// A radar that is only down comes back, so the answer is good for
+    /// an hour.
+    const GOOD_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+    fn key(place: (f64, f64)) -> (i64, i64) {
+        (
+            (place.0 * 100.0).round() as i64,
+            (place.1 * 100.0).round() as i64,
+        )
+    }
+
+    /// True when `place` was found outside within the last hour.
+    pub fn knows(&self, place: (f64, f64), now: std::time::Instant) -> bool {
+        let key = Self::key(place);
+        self.known.lock().is_ok_and(|known| {
+            known.iter().any(|(k, when)| {
+                *k == key && now.saturating_duration_since(*when) <= Self::GOOD_FOR
+            })
+        })
+    }
+
+    /// Remember that `place` is outside.
+    pub fn note(&self, place: (f64, f64), now: std::time::Instant) {
+        let key = Self::key(place);
+        if let Ok(mut known) = self.known.lock() {
+            known.retain(|(k, _)| *k != key);
+            known.push((key, now));
+            let over = known.len().saturating_sub(64);
+            known.drain(..over);
+        }
+    }
+}
+
 /// The last `n` composites round a place, oldest first, each as a sweep
 /// from a radar standing there. None when the place is outside what the
 /// Met Office's radars reach, which is no fault.
 pub fn fetch_recent(lat: f64, lon: f64, n: usize) -> Result<Option<Vec<Polar>>, String> {
     const OUTSIDE: &str = "outside";
     static SHELF: std::sync::OnceLock<crate::radar::Shelf> = std::sync::OnceLock::new();
-    if !in_frame(lat, lon) {
+    static BEYOND: std::sync::OnceLock<Outside> = std::sync::OnceLock::new();
+    let beyond = BEYOND.get_or_init(Default::default);
+    if !in_frame(lat, lon) || beyond.knows((lat, lon), std::time::Instant::now()) {
         return Ok(None);
     }
     let shelf = SHELF.get_or_init(Default::default);
@@ -241,7 +284,10 @@ pub fn fetch_recent(lat: f64, lon: f64, n: usize) -> Result<Option<Vec<Polar>>, 
     };
     let last = match read(newest) {
         Ok(polar) => polar,
-        Err(why) if why == OUTSIDE => return Ok(None),
+        Err(why) if why == OUTSIDE => {
+            beyond.note((lat, lon), std::time::Instant::now());
+            return Ok(None);
+        }
         Err(why) => return Err(why),
     };
     let mut scans: Vec<Polar> = older.iter().filter_map(|key| read(key).ok()).collect();
@@ -335,6 +381,20 @@ mod tests {
         assert_eq!(polar.at(0.0, 20.0), None);
         // beyond the grid there is nothing, and no panic
         assert_eq!(polar.at(45.0, 450.0), None);
+    }
+
+    #[test]
+    fn a_place_found_outside_is_remembered_for_a_while() {
+        let outside = Outside::default();
+        let t0 = std::time::Instant::now();
+        assert!(!outside.knows((48.8534, 2.3488), t0));
+        outside.note((48.8534, 2.3488), t0);
+        assert!(outside.knows((48.8534, 2.3488), t0));
+        assert!(outside.knows((48.8534, 2.3488), t0 + std::time::Duration::from_secs(600)));
+        // another place is another matter
+        assert!(!outside.knows((51.5074, -0.1278), t0));
+        // and a radar that was only down comes back: ask again in an hour
+        assert!(!outside.knows((48.8534, 2.3488), t0 + std::time::Duration::from_secs(3601)));
     }
 
     #[test]
