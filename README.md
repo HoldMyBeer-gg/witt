@@ -2,7 +2,7 @@
 
 Weather in the terminal: a forecast screen built on [textual-rs](https://github.com/HoldMyBeer-gg/textual-rs).
 
-![The dashboard in Kitty: Honolulu in the rain, with the radar tile](docs/dashboard-day.png)
+![The dashboard in Kitty: a sunny morning in Bismarck, with the radar tile](docs/dashboard-day.png)
 
 It shows the sky for the current conditions, the hours ahead, wind, humidity,
 sunrise and sunset, and the next days. Rain and snow fall across the sky and
