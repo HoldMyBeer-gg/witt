@@ -85,9 +85,14 @@ and draws it itself, so it is as sharp as the terminal allows. A scan is about
 
 ## The menu
 
-In a window 120 columns or wider, a row of switches sits beside the place
-box: Hours, Wind, Humidity, Sun, Days, Radar. Press Tab to reach them and
-Space to switch a feature off or on.
+In a window 122 columns or wider, a row of switches sits beside the place
+box: Hours, Wind, Humidity, Sun, Days, Radar, Loop. Press Tab to reach them
+and Space to switch a feature off or on.
+
+Loop starts off. Switched on, the radar plays its last six scans, about an
+hour of weather, and rests on the newest. That is five more scans to
+download, about 20 MB, once: after that each refresh fetches only the new
+one.
 
 ## Where the weather comes from
 

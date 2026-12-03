@@ -905,7 +905,9 @@ fn radar_app(cols: u16, rows: u16, radar: Result<witt::radar::Polar, String>) ->
         Box::new(
             WeatherScreen::with_status("Seattle", Status::Ready(report))
                 .with_fetcher(offline())
-                .with_radar(Arc::new(move |_lat: f64, _lon: f64| radar.clone())),
+                .with_radar(Arc::new(move |_lat: f64, _lon: f64, _frames: usize| {
+                    radar.clone().map(|polar| vec![polar])
+                })),
         )
     })
 }
@@ -1013,6 +1015,98 @@ async fn the_radar_tile_stands_clear_of_the_cards_and_the_days() {
     .await;
 }
 
+/// The screen with a radar that answers as many scans as it is asked
+/// for, ten minutes apart, and notes each count it was asked for.
+fn loop_app(asked: Arc<std::sync::Mutex<Vec<usize>>>) -> TestApp {
+    let report = weather::parse(SEATTLE).unwrap();
+    TestApp::new_styled(140, 52, CSS, move || {
+        let asked = asked.clone();
+        Box::new(
+            WeatherScreen::with_status("Seattle", Status::Ready(report.clone()))
+                .with_fetcher(offline())
+                .with_radar(Arc::new(move |_lat: f64, _lon: f64, frames: usize| {
+                    asked.lock().unwrap().push(frames);
+                    Ok((0..frames)
+                        .map(|i| {
+                            let mut polar = rain_patch();
+                            // the newest is 02:50 UTC, each one before it
+                            // ten minutes older
+                            polar.taken = Some(10_200 - 600 * (frames - 1 - i) as i64);
+                            polar
+                        })
+                        .collect())
+                })),
+        )
+    })
+}
+
+#[tokio::test]
+async fn the_radar_shows_one_scan_until_the_loop_is_switched_on() {
+    local(async {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut app = loop_app(asked.clone());
+        let text = wait_for(&mut app, "KTST 02:50 UTC").await;
+        assert_eq!(*asked.lock().unwrap(), [1]);
+        // the switch is there, and off
+        let menu = text.lines().nth(1).unwrap();
+        let at = menu.find("Loop").expect("no Loop switch");
+        assert!(!menu[..at].trim_end().ends_with('✓'), "{menu}");
+        // with one scan there is nothing to play
+        let moved = app
+            .pilot()
+            .settle_until(
+                |app| !screen_text(app).contains("KTST 02:50 UTC"),
+                std::time::Duration::from_millis(1500),
+            )
+            .await;
+        assert!(!moved, "{}", screen_text(&app));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn switching_the_loop_on_fetches_the_last_scans_and_plays_them() {
+    local(async {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut app = loop_app(asked.clone());
+        wait_for(&mut app, "KTST 02:50 UTC").await;
+        // Tab from the place box to the seventh switch, Loop
+        for _ in 0..7 {
+            app.pilot().press(KeyCode::Tab).await;
+        }
+        app.pilot().press(KeyCode::Char(' ')).await;
+        // an older scan comes round: the loop is playing
+        let older = app
+            .pilot()
+            .settle_until(
+                |app| {
+                    let text = screen_text(app);
+                    text.contains("KTST 02:") && !text.contains("KTST 02:50 UTC")
+                },
+                std::time::Duration::from_secs(6),
+            )
+            .await;
+        assert!(older, "{}", screen_text(&app));
+        assert_eq!(*asked.lock().unwrap(), [1, witt::ui::LOOP_FRAMES]);
+    })
+    .await;
+}
+
+#[test]
+fn a_loop_steps_through_its_scans_and_rests_on_the_newest() {
+    use witt::ui::loop_frame;
+    // half a second a scan
+    assert_eq!(loop_frame(6, 0.0), 0);
+    assert_eq!(loop_frame(6, 0.6), 1);
+    assert_eq!(loop_frame(6, 2.6), 5);
+    // the newest holds for a second and a half more, then it starts over
+    assert_eq!(loop_frame(6, 4.4), 5);
+    assert_eq!(loop_frame(6, 4.6), 0);
+    // one scan, or none, is no loop
+    assert_eq!(loop_frame(1, 3.3), 0);
+    assert_eq!(loop_frame(0, 3.3), 0);
+}
+
 #[tokio::test]
 async fn ctrl_g_gives_the_radar_the_whole_screen_and_gives_it_back() {
     local(async {
@@ -1053,7 +1147,7 @@ async fn the_menu_at_the_top_switches_features_off_and_on() {
         let text = wait_for(&mut app, "KTST").await;
         // the menu shares the top band with the place box
         let band: String = text.lines().skip(1).take(3).collect::<Vec<_>>().join("\n");
-        for label in ["Hours", "Wind", "Humidity", "Sun", "Days", "Radar"] {
+        for label in ["Hours", "Wind", "Humidity", "Sun", "Days", "Radar", "Loop"] {
             assert!(band.contains(label), "no {label} in the menu:\n{band}");
         }
         assert!(text.contains("Next hours"));

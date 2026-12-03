@@ -276,6 +276,53 @@ pub fn latest_key(listing_xml: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The last `n` scans in a listing, oldest first.
+pub fn recent_keys(listing_xml: &str, n: usize) -> Vec<String> {
+    let mut keys: Vec<&str> = listing_xml
+        .split("<Key>")
+        .skip(1)
+        .filter_map(|rest| rest.split("</Key>").next())
+        .filter(|key| !key.ends_with("_MDM"))
+        .collect();
+    keys.sort_unstable();
+    let from = keys.len().saturating_sub(n);
+    keys[from..].iter().map(|key| key.to_string()).collect()
+}
+
+/// Scans already read, by name, so a loop of them costs one download
+/// each and a refresh fetches only what is new.
+#[derive(Default)]
+pub struct Shelf {
+    kept: std::sync::Mutex<Vec<(String, Polar)>>,
+}
+
+impl Shelf {
+    /// How many scans stay on the shelf: a loop and a little over.
+    const ROOM: usize = 8;
+
+    /// The scan called `key`: from the shelf, or from `read`, whose
+    /// answer is kept unless it failed.
+    pub fn get_with(
+        &self,
+        key: &str,
+        read: impl FnOnce(&str) -> Result<Polar, String>,
+    ) -> Result<Polar, String> {
+        let on_shelf = |kept: &Vec<(String, Polar)>| {
+            kept.iter().find(|(k, _)| k == key).map(|(_, p)| p.clone())
+        };
+        if let Some(polar) = self.kept.lock().ok().and_then(|kept| on_shelf(&kept)) {
+            return Ok(polar);
+        }
+        let polar = read(key)?;
+        if let Ok(mut kept) = self.kept.lock() {
+            kept.push((key.to_string(), polar.clone()));
+            let over = kept.len().saturating_sub(Self::ROOM);
+            kept.drain(..over);
+        }
+        Ok(polar)
+    }
+}
+
 /// The address of one scan.
 pub fn file_url(key: &str) -> String {
     format!("{ARCHIVE}/{key}")
@@ -326,27 +373,47 @@ pub fn offset_km(from: (f64, f64), to: (f64, f64)) -> (f32, f32) {
 
 /// Fetch the latest scan from the radar covering a point.
 pub fn fetch(lat: f64, lon: f64) -> Result<Polar, String> {
+    fetch_recent(lat, lon, 1)?
+        .pop()
+        .ok_or_else(|| "no recent scans".to_string())
+}
+
+/// The last `n` scans from the radar nearest a point, oldest first. The
+/// newest must arrive; an older one that fails is left out.
+pub fn fetch_recent(lat: f64, lon: f64, n: usize) -> Result<Vec<Polar>, String> {
+    static SHELF: std::sync::OnceLock<Shelf> = std::sync::OnceLock::new();
+    let shelf = SHELF.get_or_init(Shelf::default);
     let points = crate::weather::get_any(&crate::nws::points_url(lat, lon))?;
     let station = station_for(&points)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    // just after midnight UTC the newest scan is still under yesterday
-    let key = [now, now - 86_400]
-        .into_iter()
-        .find_map(|day| {
-            let listing = crate::weather::get(&list_url(&station, utc_date(day))).ok()?;
-            latest_key(&listing)
-        })
-        .ok_or_else(|| format!("no recent scans from {station}"))?;
-    let bytes = crate::weather::get_bytes(&file_url(&key))?;
-    let mut polar = decode(bytes)?;
-    if polar.station.is_empty() {
-        polar.station = station;
+    // just after midnight UTC the newest scans are still under yesterday
+    let mut keys: Vec<String> = Vec::new();
+    for day in [now - 86_400, now] {
+        if let Ok(listing) = crate::weather::get(&list_url(&station, utc_date(day))) {
+            keys.extend(recent_keys(&listing, n.max(1)));
+        }
     }
-    polar.taken = key_time(&key).or(polar.taken);
-    Ok(polar)
+    let from = keys.len().saturating_sub(n.max(1));
+    let keys = &keys[from..];
+    let (newest, older) = keys
+        .split_last()
+        .ok_or_else(|| format!("no recent scans from {station}"))?;
+    let read = |key: &str| {
+        shelf.get_with(key, |key| {
+            let mut polar = decode(crate::weather::get_bytes(&file_url(key))?)?;
+            if polar.station.is_empty() {
+                polar.station = station.clone();
+            }
+            polar.taken = key_time(key).or(polar.taken);
+            Ok(polar)
+        })
+    };
+    let mut scans: Vec<Polar> = older.iter().filter_map(|key| read(key).ok()).collect();
+    scans.push(read(newest)?);
+    Ok(scans)
 }
 
 #[cfg(test)]
@@ -355,6 +422,49 @@ mod tests {
     use nexrad_model::data::{MomentData, Product, Radial, VcpNumber};
 
     const POINTS: &str = include_str!("../tests/fixtures/nws_points_seattle.json");
+
+    #[test]
+    fn the_last_scans_in_a_listing_come_oldest_first() {
+        let listing = "<Key>2026/12/02/KATX/KATX20261202_010000_V06</Key>\
+            <Key>2026/12/02/KATX/KATX20261202_011000_V06</Key>\
+            <Key>2026/12/02/KATX/KATX20261202_011000_V06_MDM</Key>\
+            <Key>2026/12/02/KATX/KATX20261202_012000_V06</Key>\
+            <Key>2026/12/02/KATX/KATX20261202_013000_V06</Key>";
+        let keys = recent_keys(listing, 3);
+        let times: Vec<&str> = keys.iter().map(|k| &k[k.len() - 10..k.len() - 4]).collect();
+        assert_eq!(times, ["011000", "012000", "013000"]);
+        // fewer scans than asked for is not an error
+        assert_eq!(recent_keys(listing, 9).len(), 4);
+        assert_eq!(recent_keys(listing, 1), [latest_key(listing).unwrap()]);
+    }
+
+    #[test]
+    fn a_scan_already_read_is_not_fetched_again() {
+        let shelf = Shelf::default();
+        let calls = std::cell::Cell::new(0);
+        let read = |key: &str| {
+            calls.set(calls.get() + 1);
+            Ok(Polar::empty(key, 0.0, 0.0, 2.0, 1.0, 10))
+        };
+        let first = shelf.get_with("a", read).unwrap();
+        let again = shelf.get_with("a", read).unwrap();
+        assert_eq!(first, again);
+        assert_eq!(calls.get(), 1);
+        // a failure is not remembered: the next ask tries again
+        assert!(shelf.get_with("b", |_| Err("down".into())).is_err());
+        assert!(shelf.get_with("b", read).is_ok());
+        // the shelf keeps only the newest few
+        for key in ["c", "d", "e", "f", "g", "h", "i", "j", "k"] {
+            shelf.get_with(key, read).unwrap();
+        }
+        let before = calls.get();
+        shelf.get_with("a", read).unwrap();
+        assert_eq!(
+            calls.get(),
+            before + 1,
+            "the oldest should have been dropped"
+        );
+    }
 
     #[test]
     fn a_gate_is_found_by_bearing_and_range() {

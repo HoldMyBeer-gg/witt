@@ -61,7 +61,7 @@ Input:focus { border: none; }
 /* The menu: a row of switches beside the place box. Each one adds or
    removes a feature by putting a class on the screen. */
 Menu {
-    width: 75;
+    width: 87;
     height: 1;
     layout-direction: vertical;
 }
@@ -78,7 +78,7 @@ Toggle {
     height: 1;
     width: 12;
 }
-@media (width < 120) {
+@media (width < 122) {
     Menu { display: none; }
 }
 WeatherView {
@@ -228,17 +228,34 @@ pub enum RadarStatus {
     Failed(String),
 }
 
-/// A radar sweep, cleaned of specks, and the place it is shown around.
+/// Radar sweeps, cleaned of specks, oldest first, and the place they
+/// are shown around. One sweep, or the last few for a loop.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RadarShot {
-    pub polar: Polar,
+    pub frames: Vec<Polar>,
     /// Latitude and longitude of the place at the middle of the picture.
     pub place: (f64, f64),
 }
 
-/// Something that gets the latest radar sweep for a latitude and
-/// longitude. The app uses [`radar::fetch`]; tests hand in their own.
-pub type RadarFetcher = Arc<dyn Fn(f64, f64) -> Result<Polar, String> + Send + Sync>;
+/// Something that gets the last so many radar sweeps for a latitude and
+/// longitude, oldest first. The app uses [`radar::fetch_recent`]; tests
+/// hand in their own.
+pub type RadarFetcher = Arc<dyn Fn(f64, f64, usize) -> Result<Vec<Polar>, String> + Send + Sync>;
+
+/// How many sweeps a loop plays: about an hour of weather.
+pub const LOOP_FRAMES: usize = 6;
+
+/// Which of `frames` sweeps a loop shows `t` seconds in: half a second
+/// each, oldest first, then a second and a half more on the newest.
+pub fn loop_frame(frames: usize, t: f32) -> usize {
+    if frames < 2 {
+        return 0;
+    }
+    let (step, rest) = (0.5, 1.5);
+    let round = frames as f32 * step + rest;
+    let at = t.max(0.0) % round;
+    ((at / step) as usize).min(frames - 1)
+}
 
 /// How often the radar refreshes itself. Stations finish a new scan
 /// every five to ten minutes.
@@ -247,7 +264,7 @@ pub const RADAR_EVERY: Duration = Duration::from_secs(10 * 60);
 /// A finished radar fetch, tagged with the spot it was for.
 struct RadarFetched {
     place: (f64, f64),
-    result: Result<Polar, String>,
+    result: Result<Vec<Polar>, String>,
 }
 
 /// A switch in the menu was flipped.
@@ -256,16 +273,20 @@ struct FeatureToggled {
     on: bool,
 }
 
-/// The menu's switches: the label shown, and the name the stylesheet
-/// knows the feature by.
-const FEATURES: [(&str, &str); 6] = [
-    ("Hours", "hours"),
-    ("Wind", "wind"),
-    ("Humidity", "humidity"),
-    ("Sun", "sun"),
-    ("Days", "days"),
-    ("Radar", "radar"),
+/// The menu's switches: the label shown, the name the stylesheet knows
+/// the feature by, and whether it starts switched on.
+const FEATURES: [(&str, &str, bool); 7] = [
+    ("Hours", "hours", true),
+    ("Wind", "wind", true),
+    ("Humidity", "humidity", true),
+    ("Sun", "sun", true),
+    ("Days", "days", true),
+    ("Radar", "radar", true),
+    // a loop downloads several scans of about 4 MB, so it is asked for
+    (LOOP, LOOP_FEATURE, false),
 ];
+const LOOP: &str = "Loop";
+const LOOP_FEATURE: &str = "loop";
 
 /// How often the forecast refreshes itself.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -347,6 +368,8 @@ pub struct WeatherScreen {
     /// True while a fetch is on its way.
     busy: Cell<bool>,
     radar: Arc<Reactive<RadarStatus>>,
+    /// Whether the radar plays its last few sweeps. Shared with the view.
+    radar_loop: Arc<AtomicBool>,
     radar_fetcher: RefCell<RadarFetcher>,
     /// Whether to fetch the radar at mount for a forecast that was
     /// handed in. Only when a radar fetcher was handed in too.
@@ -372,7 +395,8 @@ impl WeatherScreen {
             refresh_timer: Cell::new(None),
             busy: Cell::new(false),
             radar: Arc::new(Reactive::new(RadarStatus::Off("No radar yet.".into()))),
-            radar_fetcher: RefCell::new(Arc::new(radar::fetch)),
+            radar_loop: Arc::new(AtomicBool::new(false)),
+            radar_fetcher: RefCell::new(Arc::new(radar::fetch_recent)),
             radar_on_mount: Cell::new(false),
             radar_timer: Cell::new(None),
             radar_busy: Cell::new(false),
@@ -411,9 +435,16 @@ impl WeatherScreen {
         if self.radar_busy.replace(true) {
             return;
         }
+        // a place new to the screen gets its newest sweep first, which is
+        // quick; the rest of a loop follows once that is up
+        let frames = if showing_this_place && self.radar_loop.load(Ordering::Relaxed) {
+            LOOP_FRAMES
+        } else {
+            1
+        };
         let fetch = self.radar_fetcher.borrow().clone();
         ctx.run_worker(id, async move {
-            let result = tokio::task::spawn_blocking(move || fetch(place.0, place.1))
+            let result = tokio::task::spawn_blocking(move || fetch(place.0, place.1, frames))
                 .await
                 .unwrap_or_else(|e| Err(format!("radar task failed: {e}")));
             RadarFetched { place, result }
@@ -427,7 +458,7 @@ impl WeatherScreen {
         *self.fetcher.borrow_mut() = fetcher;
         if !self.radar_on_mount.get() {
             *self.radar_fetcher.borrow_mut() =
-                Arc::new(|_, _| Err("no radar source was given".to_string()));
+                Arc::new(|_, _, _| Err("no radar source was given".to_string()));
         }
         self
     }
@@ -506,6 +537,7 @@ impl Widget for WeatherScreen {
             motion: self.motion.clone(),
             note: self.note.clone(),
             radar: self.radar.clone(),
+            radar_loop: self.radar_loop.clone(),
         };
         vec![
             Box::new(Header::new("Weather")),
@@ -522,11 +554,9 @@ impl Widget for WeatherScreen {
                                 // a little air between the place box and
                                 // the first switch
                                 std::iter::once(Node::Group("MenuPad", Vec::new()))
-                                    .chain(
-                                        FEATURES
-                                            .iter()
-                                            .map(|&(label, feature)| Node::Toggle(label, feature)),
-                                    )
+                                    .chain(FEATURES.iter().map(|&(label, feature, on)| {
+                                        Node::Toggle(label, feature, on)
+                                    }))
                                     .collect(),
                             ),
                         ],
@@ -633,6 +663,13 @@ impl Widget for WeatherScreen {
             return EventPropagation::Stop;
         }
         if let Some(toggled) = event.downcast_ref::<FeatureToggled>() {
+            if toggled.feature == LOOP_FEATURE {
+                self.radar_loop.store(toggled.on, Ordering::Relaxed);
+                if toggled.on {
+                    self.load_radar(ctx);
+                }
+                return EventPropagation::Stop;
+            }
             if let Some(id) = self.own_id.get() {
                 let class = format!("no-{}", toggled.feature);
                 if toggled.on {
@@ -651,13 +688,28 @@ impl Widget for WeatherScreen {
                 _ => None,
             };
             if current == Some(fetched.place) {
-                self.radar.set(match &fetched.result {
-                    Ok(polar) => RadarStatus::Ready(Arc::new(RadarShot {
-                        polar: polar.despeckled(),
-                        place: fetched.place,
-                    })),
-                    Err(why) => RadarStatus::Failed(why.clone()),
-                });
+                let had = match self.radar.get_untracked() {
+                    RadarStatus::Ready(shot) if shot.place == fetched.place => shot.frames.len(),
+                    _ => 0,
+                };
+                match &fetched.result {
+                    Ok(frames) if !frames.is_empty() => {
+                        self.radar.set(RadarStatus::Ready(Arc::new(RadarShot {
+                            frames: frames.iter().map(Polar::despeckled).collect(),
+                            place: fetched.place,
+                        })));
+                        // the newest is up: now the rest of the loop
+                        if frames.len() == 1 && self.radar_loop.load(Ordering::Relaxed) {
+                            self.load_radar(ctx);
+                        }
+                    }
+                    Ok(_) => self
+                        .radar
+                        .set(RadarStatus::Failed("no recent scans".into())),
+                    // a loop that failed leaves the sweep on screen alone
+                    Err(_) if had > 0 => {}
+                    Err(why) => self.radar.set(RadarStatus::Failed(why.clone())),
+                }
             }
             return EventPropagation::Stop;
         }
@@ -687,6 +739,7 @@ struct Shared {
     motion: Arc<AtomicBool>,
     note: Arc<Reactive<String>>,
     radar: Arc<Reactive<RadarStatus>>,
+    radar_loop: Arc<AtomicBool>,
 }
 
 /// One entry in a group: a panel that paints, or a group inside it.
@@ -696,8 +749,9 @@ enum Node {
     Group(&'static str, Vec<Node>),
     /// The box a place is typed into.
     PlaceBox,
-    /// A menu switch: its label, and the feature it adds or removes.
-    Toggle(&'static str, &'static str),
+    /// A menu switch: its label, the feature it adds or removes, and
+    /// whether it starts on.
+    Toggle(&'static str, &'static str, bool),
 }
 
 /// A box of panels that paints nothing itself. Its name is its type in
@@ -727,12 +781,14 @@ impl Widget for Group {
                     born: Instant::now(),
                     pictures: (0..PICTURES).map(|_| Picture::new()).collect(),
                     radar: self.shared.radar.clone(),
-                    radar_drawn: RefCell::new(None),
+                    radar_loop: self.shared.radar_loop.clone(),
+                    radar_drawn: RefCell::new(Vec::new()),
                 }) as Box<dyn Widget>,
                 Node::PlaceBox => Box::new(Input::new("Zip or city, then Enter")),
-                Node::Toggle(label, feature) => Box::new(Toggle {
+                Node::Toggle(label, feature, on) => Box::new(Toggle {
                     label,
                     feature,
+                    on: *on,
                     own_id: Cell::new(None),
                 }),
                 Node::Group(name, nodes) => Box::new(Group {
@@ -752,6 +808,8 @@ impl Widget for Group {
 struct Toggle {
     label: &'static str,
     feature: &'static str,
+    /// Whether it starts switched on.
+    on: bool,
     own_id: Cell<Option<WidgetId>>,
 }
 
@@ -769,7 +827,7 @@ impl Widget for Toggle {
     }
 
     fn compose(&self) -> Vec<Box<dyn Widget>> {
-        vec![Box::new(Checkbox::new(self.label, true))]
+        vec![Box::new(Checkbox::new(self.label, self.on))]
     }
 
     fn on_event(&self, event: &dyn std::any::Any, ctx: &AppContext) -> EventPropagation {
@@ -822,9 +880,10 @@ struct Panel {
     /// The true-pixel pictures this panel can show.
     pictures: Vec<Picture>,
     radar: Arc<Reactive<RadarStatus>>,
-    /// The radar picture as last drawn, and what it was drawn from, so
-    /// a still sweep is not worked out again on every frame.
-    radar_drawn: RefCell<Option<(u64, Canvas)>>,
+    radar_loop: Arc<AtomicBool>,
+    /// Radar pictures already drawn, and what each was drawn from, so a
+    /// sweep is worked out once and not on every frame it is shown.
+    radar_drawn: RefCell<Vec<(u64, Canvas)>>,
 }
 
 /// Pictures a panel may need: the sky, an icon for each day card, or
@@ -926,10 +985,16 @@ impl Widget for Panel {
         };
         if matches!(self.part, Part::Radar | Part::RadarFull) {
             let full = self.part == Part::RadarFull;
+            // the loop keeps its own time: a sweep changes twice a second
+            // at most, and tests that skip animations still see it play
+            let playing =
+                self.radar_loop.load(Ordering::Relaxed) && self.motion.load(Ordering::Relaxed);
+            let t = playing.then(|| self.born.elapsed().as_secs_f32());
             paint_radar(
                 &mut pen,
                 &self.radar.get_untracked(),
                 full,
+                t,
                 &self.radar_drawn,
             );
             return;
@@ -1369,7 +1434,8 @@ fn paint_radar(
     pen: &mut Pen,
     status: &RadarStatus,
     full: bool,
-    drawn: &RefCell<Option<(u64, Canvas)>>,
+    loop_t: Option<f32>,
+    drawn: &RefCell<Vec<(u64, Canvas)>>,
 ) {
     let base = pen.base;
     pen.put(1, 0, "Radar", base.add_modifier(Modifier::BOLD));
@@ -1403,7 +1469,14 @@ fn paint_radar(
     if w < 8 || h < 4 {
         return;
     }
-    let polar = &shot.polar;
+    // the newest sweep, or the one a playing loop has got to
+    let frame = match loop_t {
+        Some(t) => loop_frame(shot.frames.len(), t),
+        None => shot.frames.len().saturating_sub(1),
+    };
+    let Some(polar) = shot.frames.get(frame) else {
+        return;
+    };
     let radius = if full { RADAR_FULL_KM } else { RADAR_TILE_KM };
     let scale = pen.cell();
 
@@ -1411,22 +1484,36 @@ fn paint_radar(
     let key = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        // each fetch makes a new shot, so where it lives tells them apart
-        (Arc::as_ptr(shot) as usize, &polar.station, polar.taken).hash(&mut hasher);
+        // a sweep is known by its radar and its time, so one kept from
+        // an earlier fetch is not drawn again; without a time, by the
+        // fetch it came in
+        (
+            &polar.station,
+            polar.taken,
+            shot.place.0.to_bits(),
+            shot.place.1.to_bits(),
+        )
+            .hash(&mut hasher);
+        if polar.taken.is_none() {
+            (Arc::as_ptr(shot) as usize, frame).hash(&mut hasher);
+        }
         (w, h, scale, full).hash(&mut hasher);
         hasher.finish()
     };
     let mut drawn = drawn.borrow_mut();
-    if drawn.as_ref().map(|(k, _)| *k) != Some(key) {
+    if !drawn.iter().any(|(k, _)| *k == key) {
         let mut c = Canvas::for_cells(w as usize, h as usize * 2, scale, RADAR_BACK);
         let centre = radar::offset_km((polar.lat, polar.lon), shot.place);
         gfx::draw_outlines(&mut c, crate::map::outlines(), shot.place, radius);
         gfx::draw_rings(&mut c, radius, 50.0);
         gfx::draw_radar(&mut c, polar, centre, radius);
         gfx::draw_marker(&mut c);
-        *drawn = Some((key, c));
+        drawn.push((key, c));
+        // room for a loop and a spare; the oldest picture goes first
+        let over = drawn.len().saturating_sub(LOOP_FRAMES + 2);
+        drawn.drain(..over);
     }
-    if let Some((_, canvas)) = drawn.as_ref() {
+    if let Some((_, canvas)) = drawn.iter().find(|(k, _)| *k == key) {
         pen.picture_marked(0, canvas, 0, 1, Some(key));
     }
 
