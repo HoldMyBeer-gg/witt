@@ -1572,3 +1572,34 @@ async fn readings_a_source_does_not_send_are_left_out() {
     })
     .await;
 }
+
+#[test]
+fn quitting_does_not_wait_for_a_fetch_in_flight() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let started = std::time::Instant::now();
+    runtime.block_on(async {
+        tokio::spawn(witt::ui::off_thread(|| {
+            // a download on a slow line
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            Ok(())
+        }));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    });
+    // the app closes: its runtime goes
+    drop(runtime);
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "quitting took {took:?}"
+    );
+}
+
+#[tokio::test]
+async fn work_off_the_thread_hands_back_its_answer() {
+    assert_eq!(witt::ui::off_thread(|| Ok(7)).await, Ok(7));
+    let failed: Result<(), String> = witt::ui::off_thread(|| Err("no".into())).await;
+    assert_eq!(failed, Err("no".into()));
+}

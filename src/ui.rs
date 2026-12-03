@@ -261,6 +261,23 @@ pub fn loop_frame(frames: usize, t: f32) -> usize {
 /// every five to ten minutes.
 pub const RADAR_EVERY: Duration = Duration::from_secs(10 * 60);
 
+/// Run slow work where it cannot hold the app open, and wait for its
+/// answer. The work gets a thread of its own, not one of the runtime's:
+/// a runtime will not close until its blocking tasks end, so a download
+/// in flight used to keep the app from quitting.
+pub async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (answer, waiting) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        // nobody waiting means the app has gone on without it
+        let _ = answer.send(work());
+    });
+    waiting
+        .await
+        .unwrap_or_else(|_| Err("the fetch stopped without an answer".to_string()))
+}
+
 /// A finished radar fetch, tagged with the spot it was for.
 struct RadarFetched {
     place: (f64, f64),
@@ -461,9 +478,7 @@ impl WeatherScreen {
             .store(frames > 1 && showing < 2, Ordering::Relaxed);
         let fetch = self.radar_fetcher.borrow().clone();
         ctx.run_worker(id, async move {
-            let result = tokio::task::spawn_blocking(move || fetch(place.0, place.1, frames))
-                .await
-                .unwrap_or_else(|e| Err(format!("radar task failed: {e}")));
+            let result = off_thread(move || fetch(place.0, place.1, frames)).await;
             RadarFetched {
                 place,
                 asked: frames,
@@ -519,9 +534,7 @@ impl WeatherScreen {
         let fetch = self.fetcher.borrow().clone();
         ctx.run_worker(id, async move {
             let asked = place.clone();
-            let result = tokio::task::spawn_blocking(move || fetch(&asked))
-                .await
-                .unwrap_or_else(|e| Err(format!("fetch task failed: {e}")));
+            let result = off_thread(move || fetch(&asked)).await;
             Fetched { place, result }
         });
     }
