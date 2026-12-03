@@ -63,20 +63,22 @@ Input {
     padding: 0 1;
 }
 Input:focus { border: none; }
-/* The saved places: a list that drops down under the place box. */
-ModalScreen { background: $background; }
+/* The saved places: a list that drops down under the place box, over
+   the dashboard. The dashboard is left as it is: the framework's dimming
+   cannot reach into the pictures, so it would dim the words and not the
+   sky behind them. */
+ModalScreen { background: transparent; }
 SavedPlaces {
     width: 44;
     height: 14;
     margin: 2 0 0 1;
+    padding: 0 1;
     background: $panel;
     border: round $primary;
     layout-direction: vertical;
 }
-/* the box wipes what is under it, which it can only do where it may
-   draw: the gap at its sides is its children's, not padding of its own */
-SavedPlaces Label { height: 1; padding: 0 1; }
-SavedPlaces ListView { flex-grow: 1; margin: 0 1; }
+SavedPlaces Label { height: 1; }
+SavedPlaces ListView { flex-grow: 1; }
 /* The menu: a row of switches beside the place box. Each one adds or
    removes a feature by putting a class on the screen. */
 Menu {
@@ -484,17 +486,6 @@ impl Widget for SavedPlaces {
     }
 
     fn on_event(&self, event: &dyn std::any::Any, ctx: &AppContext) -> EventPropagation {
-        // keys the list has no use for come up to here as they are. A
-        // binding would not do: those are read from the widget with the
-        // keyboard and from the screen, and this is neither
-        if let Some(key) = event.downcast_ref::<crossterm::event::KeyEvent>() {
-            match key.code {
-                KeyCode::Esc => ctx.pop_screen_with(Chosen(None)),
-                KeyCode::Delete | KeyCode::Backspace => self.drop_place(ctx),
-                _ => return EventPropagation::Continue,
-            }
-            return EventPropagation::Stop;
-        }
         if let Some(picked) = event.downcast_ref::<Selected>() {
             ctx.pop_screen_with(Chosen(Some(picked.value.clone())));
             return EventPropagation::Stop;
@@ -506,25 +497,46 @@ impl Widget for SavedPlaces {
         EventPropagation::Continue
     }
 
-    fn render(&self, ctx: &AppContext, area: Rect, buf: &mut Buffer) {
-        // the list sits over the dashboard, and a background colour
-        // alone leaves the letters and blocks under it showing: every
-        // cell is wiped
-        let fill = ctx
-            .theme_color_over("panel", None)
-            .unwrap_or(Color::Rgb(30, 34, 46));
-        for y in area.top()..area.bottom() {
-            for x in area.left()..area.right() {
-                if let Some(cell) = buf.cell_mut((x, y)) {
-                    // colours and all: a style laid over the old one
-                    // would keep the ink of the letters that were there
-                    cell.reset();
-                    cell.set_style(Style::default().bg(fill));
-                }
-            }
+    fn key_bindings(&self) -> &[KeyBinding] {
+        SAVED_BINDINGS
+    }
+
+    fn on_action(&self, action: &str, ctx: &AppContext) {
+        match action {
+            "close" => ctx.pop_screen_with(Chosen(None)),
+            "drop" => self.drop_place(ctx),
+            _ => {}
         }
     }
+
+    fn render(&self, _ctx: &AppContext, _area: Rect, _buf: &mut Buffer) {}
 }
+
+/// The list's own keys. The list inside it has the keyboard, and keys
+/// it has no use for are looked up here next.
+static SAVED_BINDINGS: &[KeyBinding] = &[
+    KeyBinding {
+        key: KeyCode::Esc,
+        modifiers: KeyModifiers::NONE,
+        action: "close",
+        description: "Close",
+        show: false,
+    },
+    KeyBinding {
+        key: KeyCode::Delete,
+        modifiers: KeyModifiers::NONE,
+        action: "drop",
+        description: "Drop",
+        show: false,
+    },
+    KeyBinding {
+        key: KeyCode::Backspace,
+        modifiers: KeyModifiers::NONE,
+        action: "drop",
+        description: "Drop",
+        show: false,
+    },
+];
 
 /// Root screen. Owns the place and the fetches.
 pub struct WeatherScreen {
