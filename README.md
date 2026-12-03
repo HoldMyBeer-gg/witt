@@ -8,7 +8,7 @@ It shows the sky for the current conditions, the hours ahead, wind, humidity,
 sunrise and sunset, and the next days. Rain and snow fall across the sky and
 lean with the wind.
 
-![The dashboard at night: Seattle under cloud](docs/dashboard-night.png)
+![The dashboard at night: Seattle in the rain](docs/dashboard-night.png)
 
 ## Run it
 
