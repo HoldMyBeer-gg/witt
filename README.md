@@ -2,11 +2,13 @@
 
 Weather in the terminal: a forecast screen built on [textual-rs](https://github.com/HoldMyBeer-gg/textual-rs).
 
-![The dashboard in Kitty](docs/dashboard.png)
+![The dashboard in Kitty: Honolulu in the rain, with the radar tile](docs/dashboard-day.png)
 
 It shows the sky for the current conditions, the hours ahead, wind, humidity,
 sunrise and sunset, and the next days. Rain and snow fall across the sky and
 lean with the wind.
+
+![The dashboard at night: Seattle under cloud](docs/dashboard-night.png)
 
 ## Run it
 
@@ -48,6 +50,8 @@ terminal cells.
 | Smaller | The compact screen: sky, today's curve and rain bars, day cards |
 | Smaller still | The compact screen drops the cards, then the curve |
 
+![The compact screen: Sydney on a sunny day](docs/compact.png)
+
 ## True pixels
 
 Pictures are drawn as shapes at whatever resolution the terminal offers, and
@@ -69,6 +73,8 @@ For places in the United States, witt shows the latest scan from the nearest
 NEXRAD weather radar: light rain in blue and green, heavy in yellow and
 orange, a downpour in red. The picture is centred on your place, with rings
 every 50 km and the outlines of the states and coast.
+
+![The radar full screen: rain coming in over Seattle](docs/radar.png)
 
 - Ctrl+G shows it full screen at any window size.
 - The dashboard carries it as a tile that grows with the window.
