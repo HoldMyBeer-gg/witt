@@ -1810,7 +1810,8 @@ async fn the_saved_places_hide_what_is_under_them() {
         let top = text.lines().position(|l| l.contains('╭')).expect("no box");
         let bottom = text
             .lines()
-            .position(|l| l.contains('╰'))
+            // the box's own bottom edge: the focused list wears a border too
+            .position(|l| l.starts_with(" ╰"))
             .expect("no bottom");
         assert_eq!(bottom - top, 13, "{text}");
         for line in text.lines().skip(top + 1).take(bottom - top - 1) {
@@ -1818,13 +1819,7 @@ async fn the_saved_places_hide_what_is_under_them() {
             let left = cells.iter().position(|c| *c == '│').expect("no side");
             let right = cells.iter().rposition(|c| *c == '│').expect("no side");
             assert_eq!(right - left, 43, "{line}");
-            // the list wears the framework's focus bar down its left edge
-            let inside: String = cells[left + 1..right]
-                .iter()
-                .enumerate()
-                .filter(|(i, c)| !(*i == 1 && **c == '▎'))
-                .map(|(_, c)| *c)
-                .collect();
+            let inside: String = cells[left + 1..right].iter().collect();
             assert!(
                 !inside.contains(['▀', '▁', '▎', '▕']),
                 "the screen shows through: {inside:?}"
@@ -1875,6 +1870,20 @@ async fn saving_and_unsaving_say_so_at_the_top_left_of_the_banner() {
         // taking it off says so too
         ctrl(&mut app, 's').await;
         wait_for(&mut app, "Removed Seattle, Washington").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ctrl_q_quits_with_the_saved_places_open() {
+    local(async {
+        let file = places_file("quit", "Tacoma, Washington\n");
+        let (mut app, _) = saving_app(&file);
+        ctrl(&mut app, 'f').await;
+        wait_for(&mut app, "Saved places").await;
+        assert!(!app.quit_requested());
+        ctrl(&mut app, 'q').await;
+        assert!(app.quit_requested(), "Ctrl+Q did nothing under the list");
     })
     .await;
 }
