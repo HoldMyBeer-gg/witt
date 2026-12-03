@@ -335,13 +335,16 @@ fn in_disc(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> bool {
     (x - cx).powi(2) + (y - cy).powi(2) <= r * r
 }
 
+/// A disc `r` logical pixels across its half width, and as many real
+/// dots down as across, so it is round whatever the shape of a cell.
 fn disc(c: &mut Canvas, cx: f32, cy: f32, r: f32, colour: Rgb, alpha: f32) {
+    let tall = c.tallness();
     fill(
         c,
-        (cx - r, cy - r, cx + r, cy + r),
+        (cx - r, cy - r / tall, cx + r, cy + r / tall),
         colour,
         alpha,
-        |x, y| in_disc(x, y, cx, cy, r),
+        |x, y| in_disc(x, cy + (y - cy) * tall, cx, cy, r),
     );
 }
 
@@ -435,12 +438,16 @@ fn moon(c: &mut Canvas, cx: f32, cy: f32, r: f32, t: f32) {
         (210, 220, 255),
         0.14 + 0.05 * (t * 0.5).sin(),
     );
+    let tall = c.tallness();
     fill(
         c,
-        (cx - r, cy - r, cx + r, cy + r),
+        (cx - r, cy - r / tall, cx + r, cy + r / tall),
         (236, 236, 214),
         1.0,
-        |x, y| in_disc(x, y, cx, cy, r) && !in_disc(x, y, cx + r * 0.55, cy - r * 0.3, r * 0.8),
+        |x, y| {
+            let y = cy + (y - cy) * tall;
+            in_disc(x, y, cx, cy, r) && !in_disc(x, y, cx + r * 0.55, cy - r * 0.3, r * 0.8)
+        },
     );
 }
 
@@ -1137,6 +1144,12 @@ impl Canvas {
         self.cell_h as f32 / 2.0
     }
 
+    /// How many times taller than wide a logical pixel is in real dots.
+    /// One when a cell is exactly twice as tall as it is wide.
+    fn tallness(&self) -> f32 {
+        self.dots_down() / self.sx as f32
+    }
+
     /// True when there is more than one real dot to a logical pixel.
     fn is_fine(&self) -> bool {
         self.sx > 1 || self.cell_h > 2
@@ -1655,6 +1668,54 @@ mod tests {
         let lit = c.px.iter().filter(|p| p.0 > 0).count();
         // about one cell in thirty of the upper two thirds
         assert!((30..=50).contains(&lit), "{lit} stars");
+    }
+
+    /// How many real dots across and down the lit part of a canvas spans.
+    fn lit_span(c: &Canvas, back: Rgb) -> (usize, usize) {
+        let row = c.w * c.sx;
+        let lit: Vec<(usize, usize)> = (0..c.rows())
+            .flat_map(|y| (0..row).map(move |x| (x, y)))
+            .filter(|(x, y)| c.px[y * row + x] != back)
+            .collect();
+        let across =
+            lit.iter().map(|p| p.0).max().unwrap() - lit.iter().map(|p| p.0).min().unwrap();
+        let down = lit.iter().map(|p| p.1).max().unwrap() - lit.iter().map(|p| p.1).min().unwrap();
+        (across + 1, down + 1)
+    }
+
+    #[test]
+    fn a_disc_is_round_whatever_the_shape_of_a_cell() {
+        for cell in [(8, 19), (10, 20), (9, 23), (10, 18), (1, 2)] {
+            let back = (0, 0, 0);
+            let mut c = Canvas::for_cells(40, 40, cell, back);
+            disc(&mut c, 20.0, 20.0, 12.0, (255, 255, 255), 1.0);
+            let (across, down) = lit_span(&c, back);
+            assert!(
+                across.abs_diff(down) <= 2,
+                "{cell:?}: {across} dots across, {down} down"
+            );
+        }
+    }
+
+    #[test]
+    fn the_moon_is_round_whatever_the_shape_of_a_cell() {
+        for cell in [(8, 19), (10, 20), (9, 23)] {
+            let back = (0, 0, 0);
+            let mut c = Canvas::for_cells(40, 40, cell, back);
+            moon(&mut c, 20.0, 20.0, 12.0, 0.0);
+            // the solid part only, not the halo round it
+            let row = c.w * c.sx;
+            let solid: Vec<usize> = (0..c.rows())
+                .filter(|y| (0..row).any(|x| c.px[y * row + x] == (236, 236, 214)))
+                .collect();
+            let down = solid.last().unwrap() - solid[0] + 1;
+            // its height is the full circle's: 24 logical pixels of width
+            let want = 24 * cell.0;
+            assert!(
+                down.abs_diff(want) <= 3,
+                "{cell:?}: {down} dots down, wanted {want}"
+            );
+        }
     }
 
     #[test]
