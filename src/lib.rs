@@ -1,3 +1,4 @@
+pub mod favorites;
 pub mod geo;
 pub mod gfx;
 pub mod map;
