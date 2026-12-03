@@ -1026,6 +1026,10 @@ fn loop_app(asked: Arc<std::sync::Mutex<Vec<usize>>>) -> TestApp {
                 .with_fetcher(offline())
                 .with_radar(Arc::new(move |_lat: f64, _lon: f64, frames: usize| {
                     asked.lock().unwrap().push(frames);
+                    if frames > 1 {
+                        // the older scans take a while to come
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                    }
                     Ok((0..frames)
                         .map(|i| {
                             let mut polar = rain_patch();
@@ -1087,6 +1091,38 @@ async fn switching_the_loop_on_fetches_the_last_scans_and_plays_them() {
             )
             .await;
         assert!(older, "{}", screen_text(&app));
+        assert_eq!(*asked.lock().unwrap(), [1, witt::ui::LOOP_FRAMES]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_radar_says_so_while_the_loop_is_on_its_way() {
+    local(async {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut app = loop_app(asked.clone());
+        let text = wait_for(&mut app, "KTST 02:50 UTC").await;
+        assert!(!text.contains("loading the loop"), "{text}");
+        for _ in 0..7 {
+            app.pilot().press(KeyCode::Tab).await;
+        }
+        app.pilot().press(KeyCode::Char(' ')).await;
+        // at once, beside the radar's name and time
+        let text = wait_for(&mut app, "loading the loop").await;
+        let line = text
+            .lines()
+            .find(|l| l.contains("loading the loop"))
+            .unwrap();
+        assert!(line.contains("KTST 02:50 UTC"), "{line}");
+        // and gone when the scans are in
+        let gone = app
+            .pilot()
+            .settle_until(
+                |app| !screen_text(app).contains("loading the loop"),
+                std::time::Duration::from_secs(4),
+            )
+            .await;
+        assert!(gone, "{}", screen_text(&app));
         assert_eq!(*asked.lock().unwrap(), [1, witt::ui::LOOP_FRAMES]);
     })
     .await;

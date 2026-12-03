@@ -370,6 +370,8 @@ pub struct WeatherScreen {
     radar: Arc<Reactive<RadarStatus>>,
     /// Whether the radar plays its last few sweeps. Shared with the view.
     radar_loop: Arc<AtomicBool>,
+    /// True while the older sweeps of a loop are being fetched.
+    radar_loop_loading: Arc<AtomicBool>,
     radar_fetcher: RefCell<RadarFetcher>,
     /// Whether to fetch the radar at mount for a forecast that was
     /// handed in. Only when a radar fetcher was handed in too.
@@ -396,6 +398,7 @@ impl WeatherScreen {
             busy: Cell::new(false),
             radar: Arc::new(Reactive::new(RadarStatus::Off("No radar yet.".into()))),
             radar_loop: Arc::new(AtomicBool::new(false)),
+            radar_loop_loading: Arc::new(AtomicBool::new(false)),
             radar_fetcher: RefCell::new(Arc::new(radar::fetch_recent)),
             radar_on_mount: Cell::new(false),
             radar_timer: Cell::new(None),
@@ -442,6 +445,7 @@ impl WeatherScreen {
         } else {
             1
         };
+        self.radar_loop_loading.store(frames > 1, Ordering::Relaxed);
         let fetch = self.radar_fetcher.borrow().clone();
         ctx.run_worker(id, async move {
             let result = tokio::task::spawn_blocking(move || fetch(place.0, place.1, frames))
@@ -538,6 +542,7 @@ impl Widget for WeatherScreen {
             note: self.note.clone(),
             radar: self.radar.clone(),
             radar_loop: self.radar_loop.clone(),
+            radar_loop_loading: self.radar_loop_loading.clone(),
         };
         vec![
             Box::new(Header::new("Weather")),
@@ -682,6 +687,7 @@ impl Widget for WeatherScreen {
         }
         if let Some(done) = event.downcast_ref::<WorkerResult<RadarFetched>>() {
             self.radar_busy.set(false);
+            self.radar_loop_loading.store(false, Ordering::Relaxed);
             let fetched = &done.value;
             let current = match self.status.get_untracked() {
                 Status::Ready(report) => report.coords,
@@ -740,6 +746,7 @@ struct Shared {
     note: Arc<Reactive<String>>,
     radar: Arc<Reactive<RadarStatus>>,
     radar_loop: Arc<AtomicBool>,
+    radar_loop_loading: Arc<AtomicBool>,
 }
 
 /// One entry in a group: a panel that paints, or a group inside it.
@@ -782,6 +789,7 @@ impl Widget for Group {
                     pictures: (0..PICTURES).map(|_| Picture::new()).collect(),
                     radar: self.shared.radar.clone(),
                     radar_loop: self.shared.radar_loop.clone(),
+                    radar_loop_loading: self.shared.radar_loop_loading.clone(),
                     radar_drawn: RefCell::new(Vec::new()),
                 }) as Box<dyn Widget>,
                 Node::PlaceBox => Box::new(Input::new("Zip or city, then Enter")),
@@ -881,6 +889,7 @@ struct Panel {
     pictures: Vec<Picture>,
     radar: Arc<Reactive<RadarStatus>>,
     radar_loop: Arc<AtomicBool>,
+    radar_loop_loading: Arc<AtomicBool>,
     /// Radar pictures already drawn, and what each was drawn from, so a
     /// sweep is worked out once and not on every frame it is shown.
     radar_drawn: RefCell<Vec<(u64, Canvas)>>,
@@ -995,6 +1004,11 @@ impl Widget for Panel {
                 &self.radar.get_untracked(),
                 full,
                 t,
+                // while the older sweeps come: how long this panel has
+                // been up, to turn the spinner
+                self.radar_loop_loading
+                    .load(Ordering::Relaxed)
+                    .then(|| self.born.elapsed().as_secs_f32()),
                 &self.radar_drawn,
             );
             return;
@@ -1435,6 +1449,7 @@ fn paint_radar(
     status: &RadarStatus,
     full: bool,
     loop_t: Option<f32>,
+    loading_t: Option<f32>,
     drawn: &RefCell<Vec<(u64, Canvas)>>,
 ) {
     let base = pen.base;
@@ -1532,6 +1547,15 @@ fn paint_radar(
             )
         }
         None => format!(" {} ", polar.station),
+    };
+    // a loop's older sweeps take a while: say they are on their way
+    let caption = match loading_t {
+        Some(t) => {
+            const SPIN: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
+            let turn = SPIN[(t * 10.0) as usize % SPIN.len()];
+            format!("{caption} {turn} loading the loop ")
+        }
+        None => caption,
     };
     pen.put(0, 1, &caption, on_map);
 
