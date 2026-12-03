@@ -1060,7 +1060,7 @@ pub fn draw_stars(c: &mut Canvas, offset: f32, t: f32) {
     let whole = offset.floor();
     let part = offset - whole;
     let (w, scaled) = (c.w as i64, c.is_fine());
-    for y in 0..c.h * 2 / 3 {
+    for y in 0..c.h {
         for x in 0..c.w {
             // which star, if any, has slid to this column
             let from = (x as i64 - whole as i64).rem_euclid(w) as u32;
@@ -1666,8 +1666,8 @@ mod tests {
         let mut c = Canvas::new(100, 16, (0, 0, 0));
         draw_stars(&mut c, 0.0, 0.0);
         let lit = c.px.iter().filter(|p| p.0 > 0).count();
-        // about one cell in thirty of the upper two thirds
-        assert!((30..=50).contains(&lit), "{lit} stars");
+        // about one cell in twenty eight, all the way down
+        assert!((45..=75).contains(&lit), "{lit} stars");
     }
 
     /// How many real dots across and down the lit part of a canvas spans.
@@ -1768,6 +1768,24 @@ mod tests {
         assert!(
             (east - north).abs() / east < 0.06,
             "{east} dots east, {north} north"
+        );
+    }
+
+    #[test]
+    fn stars_reach_the_foot_of_the_sky() {
+        let back = (0, 0, 0);
+        let mut c = Canvas::new(120, 40, back);
+        draw_stars(&mut c, 0.0, 0.0);
+        let lit = |rows: std::ops::Range<usize>| {
+            rows.flat_map(|y| (0..120).map(move |x| (x, y)))
+                .filter(|(x, y)| c.px[y * 120 + x] != back)
+                .count()
+        };
+        // the bottom quarter has its share, near enough
+        let (top, foot) = (lit(0..10), lit(30..40));
+        assert!(
+            foot * 2 > top,
+            "{top} stars in the top quarter, {foot} in the bottom"
         );
     }
 
