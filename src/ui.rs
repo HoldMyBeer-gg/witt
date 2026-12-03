@@ -264,6 +264,8 @@ pub const RADAR_EVERY: Duration = Duration::from_secs(10 * 60);
 /// A finished radar fetch, tagged with the spot it was for.
 struct RadarFetched {
     place: (f64, f64),
+    /// How many scans were asked for.
+    asked: usize,
     result: Result<Vec<Polar>, String>,
 }
 
@@ -372,6 +374,8 @@ pub struct WeatherScreen {
     radar_loop: Arc<AtomicBool>,
     /// True while the older sweeps of a loop are being fetched.
     radar_loop_loading: Arc<AtomicBool>,
+    /// True when the last refresh failed and the picture is an old one.
+    radar_stale: Arc<AtomicBool>,
     radar_fetcher: RefCell<RadarFetcher>,
     /// Whether to fetch the radar at mount for a forecast that was
     /// handed in. Only when a radar fetcher was handed in too.
@@ -399,6 +403,7 @@ impl WeatherScreen {
             radar: Arc::new(Reactive::new(RadarStatus::Off("No radar yet.".into()))),
             radar_loop: Arc::new(AtomicBool::new(false)),
             radar_loop_loading: Arc::new(AtomicBool::new(false)),
+            radar_stale: Arc::new(AtomicBool::new(false)),
             radar_fetcher: RefCell::new(Arc::new(radar::fetch_recent)),
             radar_on_mount: Cell::new(false),
             radar_timer: Cell::new(None),
@@ -422,16 +427,22 @@ impl WeatherScreen {
             Status::Ready(report) => report.coords,
             _ => None,
         };
+        // no forecast yet: the radar waits for it, and is asked for again
+        // when it lands
+        if !matches!(self.status.get_untracked(), Status::Ready(_)) {
+            return;
+        }
         let Some(place) = coords else {
             self.radar.set(RadarStatus::Off(
                 "No position is known for this place.".into(),
             ));
             return;
         };
-        let showing_this_place = matches!(
-            self.radar.get_untracked(),
-            RadarStatus::Ready(shot) if shot.place == place
-        );
+        let showing = match self.radar.get_untracked() {
+            RadarStatus::Ready(shot) if shot.place == place => shot.frames.len(),
+            _ => 0,
+        };
+        let showing_this_place = showing > 0;
         if !showing_this_place {
             self.radar.set(RadarStatus::Loading);
         }
@@ -445,13 +456,19 @@ impl WeatherScreen {
         } else {
             1
         };
-        self.radar_loop_loading.store(frames > 1, Ordering::Relaxed);
+        // a loop already playing only gets its newest scan: no news
+        self.radar_loop_loading
+            .store(frames > 1 && showing < 2, Ordering::Relaxed);
         let fetch = self.radar_fetcher.borrow().clone();
         ctx.run_worker(id, async move {
             let result = tokio::task::spawn_blocking(move || fetch(place.0, place.1, frames))
                 .await
                 .unwrap_or_else(|e| Err(format!("radar task failed: {e}")));
-            RadarFetched { place, result }
+            RadarFetched {
+                place,
+                asked: frames,
+                result,
+            }
         });
     }
 
@@ -543,6 +560,7 @@ impl Widget for WeatherScreen {
             radar: self.radar.clone(),
             radar_loop: self.radar_loop.clone(),
             radar_loop_loading: self.radar_loop_loading.clone(),
+            radar_stale: self.radar_stale.clone(),
         };
         vec![
             Box::new(Header::new("Weather")),
@@ -700,22 +718,29 @@ impl Widget for WeatherScreen {
                 };
                 match &fetched.result {
                     Ok(frames) if !frames.is_empty() => {
+                        self.radar_stale.store(false, Ordering::Relaxed);
                         self.radar.set(RadarStatus::Ready(Arc::new(RadarShot {
                             frames: frames.iter().map(Polar::despeckled).collect(),
                             place: fetched.place,
                         })));
-                        // the newest is up: now the rest of the loop
-                        if frames.len() == 1 && self.radar_loop.load(Ordering::Relaxed) {
+                        // the newest is up: now the rest of the loop, once.
+                        // A loop that came back one scan long is all there is
+                        if fetched.asked == 1 && self.radar_loop.load(Ordering::Relaxed) {
                             self.load_radar(ctx);
                         }
                     }
                     Ok(_) => self
                         .radar
                         .set(RadarStatus::Failed("no recent scans".into())),
-                    // a loop that failed leaves the sweep on screen alone
-                    Err(_) if had > 0 => {}
+                    // a refresh that failed leaves the picture on screen,
+                    // marked as an old one
+                    Err(_) if had > 0 => self.radar_stale.store(true, Ordering::Relaxed),
                     Err(why) => self.radar.set(RadarStatus::Failed(why.clone())),
                 }
+            } else if current.is_some() {
+                // the place changed while this was on its way, and its
+                // own fetch was turned away as busy: ask now
+                self.load_radar(ctx);
             }
             return EventPropagation::Stop;
         }
@@ -747,6 +772,7 @@ struct Shared {
     radar: Arc<Reactive<RadarStatus>>,
     radar_loop: Arc<AtomicBool>,
     radar_loop_loading: Arc<AtomicBool>,
+    radar_stale: Arc<AtomicBool>,
 }
 
 /// One entry in a group: a panel that paints, or a group inside it.
@@ -790,6 +816,7 @@ impl Widget for Group {
                     radar: self.shared.radar.clone(),
                     radar_loop: self.shared.radar_loop.clone(),
                     radar_loop_loading: self.shared.radar_loop_loading.clone(),
+                    radar_stale: self.shared.radar_stale.clone(),
                     radar_drawn: RefCell::new(Vec::new()),
                 }) as Box<dyn Widget>,
                 Node::PlaceBox => Box::new(Input::new("Zip or city, then Enter")),
@@ -890,6 +917,7 @@ struct Panel {
     radar: Arc<Reactive<RadarStatus>>,
     radar_loop: Arc<AtomicBool>,
     radar_loop_loading: Arc<AtomicBool>,
+    radar_stale: Arc<AtomicBool>,
     /// Radar pictures already drawn, and what each was drawn from, so a
     /// sweep is worked out once and not on every frame it is shown.
     radar_drawn: RefCell<Vec<(u64, Canvas)>>,
@@ -1009,6 +1037,7 @@ impl Widget for Panel {
                 self.radar_loop_loading
                     .load(Ordering::Relaxed)
                     .then(|| self.born.elapsed().as_secs_f32()),
+                self.radar_stale.load(Ordering::Relaxed),
                 &self.radar_drawn,
             );
             return;
@@ -1450,6 +1479,7 @@ fn paint_radar(
     full: bool,
     loop_t: Option<f32>,
     loading_t: Option<f32>,
+    stale: bool,
     drawn: &RefCell<Vec<(u64, Canvas)>>,
 ) {
     let base = pen.base;
@@ -1555,6 +1585,8 @@ fn paint_radar(
             let turn = SPIN[(t * 10.0) as usize % SPIN.len()];
             format!("{caption} {turn} loading the loop ")
         }
+        // the last refresh failed: this is the picture from before
+        None if stale => format!("{}, not refreshed ", caption.trim_end()),
         None => caption,
     };
     pen.put(0, 1, &caption, on_map);

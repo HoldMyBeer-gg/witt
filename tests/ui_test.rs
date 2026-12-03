@@ -1,4 +1,4 @@
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 use std::sync::Arc;
 use textual_rs::TestApp;
 use witt::ui::{Fetcher, Status, WeatherScreen, CSS};
@@ -1042,6 +1042,210 @@ fn loop_app(asked: Arc<std::sync::Mutex<Vec<usize>>>) -> TestApp {
                 })),
         )
     })
+}
+
+/// The screen with a forecast up and a radar that answers by `script`,
+/// which is told how many times it has been asked before and for how
+/// many scans.
+fn scripted_radar_app(
+    script: impl Fn(usize, usize) -> Result<Vec<witt::radar::Polar>, String> + Send + Sync + 'static,
+) -> (TestApp, Arc<std::sync::Mutex<Vec<usize>>>) {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let report = weather::parse(SEATTLE).unwrap();
+    let script = Arc::new(script);
+    let log = asked.clone();
+    let app = TestApp::new_styled(140, 52, CSS, move || {
+        let (log, script) = (log.clone(), script.clone());
+        Box::new(
+            WeatherScreen::with_status("Seattle", Status::Ready(report.clone()))
+                .with_fetcher(offline())
+                .with_radar(Arc::new(move |_lat: f64, _lon: f64, frames: usize| {
+                    let before = {
+                        let mut log = log.lock().unwrap();
+                        log.push(frames);
+                        log.len() - 1
+                    };
+                    script(before, frames)
+                })),
+        )
+    });
+    (app, asked)
+}
+
+/// Scans ten minutes apart, the newest at 02:50 UTC.
+fn scans(n: usize) -> Vec<witt::radar::Polar> {
+    (0..n)
+        .map(|i| {
+            let mut polar = rain_patch();
+            polar.taken = Some(10_200 - 600 * (n - 1 - i) as i64);
+            polar
+        })
+        .collect()
+}
+
+async fn switch_the_loop_on(app: &mut TestApp) {
+    for _ in 0..7 {
+        app.pilot().press(KeyCode::Tab).await;
+    }
+    app.pilot().press(KeyCode::Char(' ')).await;
+}
+
+/// Let the app run for a while and say whether `want` ever showed.
+async fn ever_saw(app: &mut TestApp, want: &'static str, millis: u64) -> bool {
+    app.pilot()
+        .settle_until(
+            |app| screen_text(app).contains(want),
+            std::time::Duration::from_millis(millis),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_loop_whose_older_scans_never_come_is_asked_for_once() {
+    local(async {
+        // only ever the newest scan, however many are asked for
+        let (mut app, asked) = scripted_radar_app(|_, _| Ok(scans(1)));
+        wait_for(&mut app, "KTST 02:50 UTC").await;
+        switch_the_loop_on(&mut app).await;
+        ever_saw(&mut app, "never on the screen", 600).await;
+        assert_eq!(*asked.lock().unwrap(), [1, witt::ui::LOOP_FRAMES]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refresh_that_fails_keeps_the_picture_and_says_so() {
+    local(async {
+        let (mut app, _) = scripted_radar_app(|before, _| match before {
+            0 => Ok(scans(1)),
+            _ => Err("the archive is down".into()),
+        });
+        let text = wait_for(&mut app, "KTST 02:50 UTC").await;
+        assert!(!text.contains("not refreshed"), "{text}");
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .await;
+        let text = wait_for(&mut app, "not refreshed").await;
+        let line = text.lines().find(|l| l.contains("not refreshed")).unwrap();
+        assert!(line.contains("KTST 02:50 UTC"), "{line}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refresh_that_works_again_clears_the_failed_note() {
+    local(async {
+        let (mut app, _) = scripted_radar_app(|before, _| match before {
+            1 => Err("the archive is down".into()),
+            _ => Ok(scans(1)),
+        });
+        wait_for(&mut app, "KTST 02:50 UTC").await;
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .await;
+        wait_for(&mut app, "not refreshed").await;
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .await;
+        let gone = app
+            .pilot()
+            .settle_until(
+                |app| !screen_text(app).contains("not refreshed"),
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+        assert!(gone, "{}", screen_text(&app));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_loop_already_playing_is_not_called_loading_when_it_refreshes() {
+    local(async {
+        let (mut app, asked) = scripted_radar_app(|before, frames| {
+            if before >= 2 {
+                // the refresh takes a while
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            Ok(scans(frames))
+        });
+        wait_for(&mut app, "KTST 02:50 UTC").await;
+        switch_the_loop_on(&mut app).await;
+        ever_saw(&mut app, "never on the screen", 400).await;
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .await;
+        assert!(!ever_saw(&mut app, "loading the loop", 500).await);
+        assert_eq!(asked.lock().unwrap().len(), 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn switching_the_loop_on_before_the_forecast_is_in_says_nothing_of_position() {
+    local(async {
+        let mut app = TestApp::new_styled(140, 52, CSS, || {
+            Box::new(
+                WeatherScreen::with_status("Seattle", Status::Loading("Seattle".into()))
+                    .with_fetcher(Arc::new(|_: &str| {
+                        std::thread::sleep(std::time::Duration::from_millis(600));
+                        Err("slow and then nothing".into())
+                    }))
+                    .with_radar(Arc::new(|_, _, n| Ok(scans(n)))),
+            )
+        });
+        app.pilot().settle().await;
+        switch_the_loop_on(&mut app).await;
+        assert!(
+            !ever_saw(&mut app, "No position", 300).await,
+            "{}",
+            screen_text(&app)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_radar_fetch_overtaken_by_a_new_place_is_followed_by_one_for_it() {
+    local(async {
+        let seattle = weather::parse(SEATTLE).unwrap();
+        let mut denver = seattle.clone();
+        denver.coords = Some((39.74, -104.99));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let mut app = TestApp::new_styled(140, 52, CSS, move || {
+            let (log, denver) = (log.clone(), denver.clone());
+            Box::new(
+                WeatherScreen::with_status("Seattle", Status::Ready(seattle.clone()))
+                    .with_fetcher(Arc::new(move |_: &str| Ok(denver.clone())))
+                    .with_radar(Arc::new(move |lat: f64, _lon: f64, n: usize| {
+                        let first = {
+                            let mut log = log.lock().unwrap();
+                            log.push(lat);
+                            log.len() == 1
+                        };
+                        if first {
+                            // Seattle's radar is slow today
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                        }
+                        Ok(scans(n))
+                    })),
+            )
+        });
+        app.pilot().settle().await;
+        {
+            let mut pilot = app.pilot();
+            pilot.type_text("Denver").await;
+            pilot.press(KeyCode::Enter).await;
+        }
+        // Seattle's answer lands after Denver's forecast, and is no use
+        wait_for(&mut app, "KTST 02:50 UTC").await;
+        let lats = asked.lock().unwrap().clone();
+        assert_eq!(lats.len(), 2, "{lats:?}");
+        assert!((lats[1] - 39.74).abs() < 1e-6, "{lats:?}");
+    })
+    .await;
 }
 
 #[tokio::test]
