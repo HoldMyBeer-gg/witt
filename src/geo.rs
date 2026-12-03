@@ -153,6 +153,7 @@ pub fn parse(json: &str, place: &str) -> Result<Spot, String> {
 
 /// Look a place up over the network.
 pub fn find(place: &str) -> Result<Spot, String> {
+    let place = &settled(place);
     parse(&crate::weather::get(&url_for(place))?, place)
 }
 
