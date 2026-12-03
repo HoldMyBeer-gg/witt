@@ -54,7 +54,10 @@ impl Polar {
     /// Which ray a bearing falls in. Bearings are degrees clockwise from
     /// north and wrap round.
     fn ray(bearing_deg: f32) -> usize {
-        ((bearing_deg.rem_euclid(360.0) * RAYS as f32 / 360.0).round() as usize) % RAYS
+        // each ray is a half-degree bin starting at its own bearing.
+        // Beams are aimed at quarter degrees, the middle of a bin, so a
+        // little wobble does not tip two beams into one bin
+        ((bearing_deg.rem_euclid(360.0) * RAYS as f32 / 360.0).floor() as usize) % RAYS
     }
 
     /// Record `dbz` at a ray and gate. Out of range is ignored.
@@ -149,19 +152,25 @@ impl Polar {
                 }
             }
         }
-        // some radars send one beam a degree, not two, and each of those
-        // is a degree wide: it fills the ray beside it, or the picture
-        // comes out striped
-        if sent.iter().filter(|s| **s).count() <= RAYS * 5 / 8 {
-            let gates = polar.gates;
-            for ray in 0..RAYS {
-                let from = (ray + RAYS - 1) % RAYS;
-                if !sent[ray] && sent[from] {
-                    polar
-                        .dbz
-                        .copy_within(from * gates..(from + 1) * gates, ray * gates);
-                }
+        // a ray no beam landed in takes its neighbour's: some radars
+        // send one beam a degree, not two, and any radar's aim wanders.
+        // Left empty, it is a black stripe through the rain
+        let gates = polar.gates;
+        for ray in 0..RAYS {
+            if sent[ray] {
+                continue;
             }
+            let (before, after) = ((ray + RAYS - 1) % RAYS, (ray + 1) % RAYS);
+            let from = if sent[before] {
+                before
+            } else if sent[after] {
+                after
+            } else {
+                continue;
+            };
+            polar
+                .dbz
+                .copy_within(from * gates..(from + 1) * gates, ray * gates);
         }
         polar.taken = sweep
             .radials()
@@ -500,11 +509,16 @@ mod tests {
     #[test]
     fn bearings_wrap_round_north() {
         let mut p = Polar::empty("KTST", 40.0, -100.0, 0.0, 1.0, 10);
+        // ray 0 is the half degree from north eastward, ray 719 the
+        // half degree up to north
         p.set(0, 5, 30.0);
+        p.set(719, 5, 20.0);
         assert_eq!(p.at(0.0, 5.0), Some(30.0));
-        assert_eq!(p.at(359.9, 5.0), Some(30.0));
+        assert_eq!(p.at(0.4, 5.0), Some(30.0));
         assert_eq!(p.at(360.0, 5.0), Some(30.0));
-        assert_eq!(p.at(-0.1, 5.0), Some(30.0));
+        assert_eq!(p.at(360.3, 5.0), Some(30.0));
+        assert_eq!(p.at(359.9, 5.0), Some(20.0));
+        assert_eq!(p.at(-0.1, 5.0), Some(20.0));
     }
 
     /// A radial at `azimuth` whose gates hold these raw values. With
@@ -585,6 +599,32 @@ mod tests {
         assert_eq!(p.at(90.25, 2.625), Some(50.0));
         assert_eq!(p.at(90.75, 2.625), None);
         assert_eq!(p.at(89.75, 2.625), None);
+    }
+
+    #[test]
+    fn beams_a_little_off_their_marks_still_fill_every_ray() {
+        // real radars aim beams at quarter degrees, give or take a
+        // twentieth: 0.26, 0.75, 1.24, 1.76...
+        let radials = (0..720)
+            .map(|half| {
+                let wobble = if half % 3 == 0 { 0.04 } else { -0.03 };
+                radial(
+                    half as f32 * 0.5 + 0.25 + wobble,
+                    (1, 0.5),
+                    vec![0, 166, 166, 166],
+                )
+            })
+            .collect();
+        let sweep = Sweep::new(1, radials).unwrap();
+        let p = Polar::from_sweep(&sweep, "PACG", 56.85, -135.53).unwrap();
+        for half in 0..720 {
+            let bearing = half as f32 * 0.5 + 0.25;
+            assert_eq!(
+                p.at(bearing, 2.625),
+                Some(50.0),
+                "nothing at {bearing} degrees"
+            );
+        }
     }
 
     #[test]
