@@ -807,31 +807,42 @@ async fn a_wide_dashboard_has_room_for_long_descriptions_in_the_days_ahead() {
 }
 
 #[tokio::test]
-async fn the_place_box_is_drawn_like_the_cards() {
+async fn the_place_box_is_the_stock_textual_field() {
     local(async {
-        use ratatui::style::Color;
         let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
         let text = screen_text(&app);
         let rows: Vec<&str> = text.lines().collect();
-        // rows 1 to 3 are the box: a thin eighth-block frame, not the heavy
-        // half-block bars
-        assert!(rows[1].contains('▁'), "{:?}", rows[1]);
-        assert!(!rows[1].contains('▀') && !rows[3].contains('▄'), "{text}");
-        assert!(rows[1].contains("Place"), "{:?}", rows[1]);
-        // the same inside colour as a card
-        assert_eq!(app.buffer()[(50, 2)].bg, Color::Rgb(28, 32, 44));
+        // rows 1 to 3 are the box: Textual's tall border, whose sides run
+        // the full height
+        assert!(
+            rows[1].contains('▔') && rows[1].contains("Place"),
+            "{:?}",
+            rows[1]
+        );
+        assert!(rows[3].contains('▁'), "{:?}", rows[3]);
+        let buf = app.buffer();
+        for y in 1..=3 {
+            assert_eq!(buf[(0, y)].symbol(), "▊", "row {y}\n{text}");
+            assert_eq!(buf[(99, y)].symbol(), "▎", "row {y}\n{text}");
+        }
+        // one solid field: the frame's rows share the inside's colour,
+        // and that is not the screen's
+        let inside = buf[(50, 2)].bg;
+        assert_eq!(buf[(50, 1)].bg, inside);
+        assert_eq!(buf[(50, 3)].bg, inside);
+        assert_ne!(inside, buf[(99, 2)].bg, "{text}");
     })
     .await;
 }
 
 #[tokio::test]
-async fn the_place_box_frame_is_a_soft_blue_while_it_has_the_keyboard() {
+async fn the_place_box_frame_changes_colour_when_the_keyboard_leaves_it() {
     local(async {
-        use ratatui::style::Color;
-        let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
-        // the box has the keyboard from the start; its left edge is at (0, 2)
-        assert_eq!(app.buffer()[(0, 2)].symbol(), "▎");
-        assert_eq!(app.buffer()[(0, 2)].fg, Color::Rgb(143, 160, 216));
+        let mut app = app_with(140, 44, Status::Ready(weather::parse(SEATTLE).unwrap()));
+        // the box has the keyboard from the start
+        let with_keyboard = app.buffer()[(1, 1)].fg;
+        app.pilot().press(KeyCode::Tab).await;
+        assert_ne!(app.buffer()[(1, 1)].fg, with_keyboard);
     })
     .await;
 }
@@ -1081,11 +1092,11 @@ async fn the_menu_stands_clear_of_the_place_box() {
         let app = radar_app(140, 52, Ok(rain_patch()));
         let text = screen_text(&app);
         let row: Vec<char> = text.lines().nth(2).unwrap().chars().collect();
-        let edge = row
-            .iter()
-            .position(|c| *c == '▕')
-            .expect("no place box edge");
         let first = row.iter().position(|c| *c == '✓').expect("no switch");
+        let edge = row[..first]
+            .iter()
+            .rposition(|c| *c == '▎')
+            .expect("no place box edge");
         assert!(
             first >= edge + 3,
             "the first switch is {} cells from the box",

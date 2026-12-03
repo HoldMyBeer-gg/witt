@@ -49,13 +49,10 @@ TopBar {
     height: 3;
     layout-direction: horizontal;
 }
+/* The place box is the stock Input: only its title and width are set. */
 Input {
-    border: inner #5c6686;
     border-title: "Place";
-    background: #1c202c;
-    height: 3;
     flex-grow: 1;
-    color: $foreground;
 }
 /* The menu: a row of switches beside the place box. Each one adds or
    removes a feature by putting a class on the screen. */
@@ -79,9 +76,6 @@ Toggle {
 }
 @media (width < 120) {
     Menu { display: none; }
-}
-Input:focus {
-    border: inner #8fa0d8;
 }
 WeatherView {
     flex-grow: 1;
