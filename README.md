@@ -71,7 +71,7 @@ orange, a downpour in red. The picture is centred on your place, with rings
 every 50 km and the outlines of the states and coast.
 
 - Ctrl+G shows it full screen at any window size.
-- A dashboard 49 rows or taller also carries it as a tile.
+- The dashboard carries it as a tile that grows with the window.
 
 witt reads the raw scan (NOAA NEXRAD Level II, from the public archive on AWS)
 and draws it itself, so it is as sharp as the terminal allows. A scan is about
