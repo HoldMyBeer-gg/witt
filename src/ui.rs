@@ -1,6 +1,7 @@
 //! The weather screen: a place box on top, the forecast painted below it.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,8 +17,12 @@ use textual_rs::reactive::Reactive;
 use textual_rs::widget::checkbox::messages::Changed as Checked;
 use textual_rs::widget::context::AppContext;
 use textual_rs::widget::input::messages::Submitted;
+use textual_rs::widget::list_view::messages::{Highlighted, Selected};
+use textual_rs::widget::screen::ModalScreen;
 use textual_rs::widget::{EventPropagation, WidgetId};
-use textual_rs::{Checkbox, Footer, Header, Image, Input, Widget, WorkerResult};
+use textual_rs::{Checkbox, Footer, Header, Image, Input, Label, ListView, Widget, WorkerResult};
+
+use crate::favorites::{self, Favorites};
 
 use textual_rs::canvas::{
     blend_color, braille_cell, braille_dot_index, mcgugan_box, VERTICAL_BLOCKS,
@@ -58,6 +63,20 @@ Input {
     padding: 0 1;
 }
 Input:focus { border: none; }
+/* The saved places: a list that drops down under the place box. */
+ModalScreen { background: transparent; }
+SavedPlaces {
+    width: 44;
+    height: 14;
+    margin: 2 0 0 1;
+    background: $panel;
+    border: round $primary;
+    layout-direction: vertical;
+}
+/* the box wipes what is under it, which it can only do where it may
+   draw: the gap at its sides is its children's, not padding of its own */
+SavedPlaces Label { height: 1; padding: 0 1; }
+SavedPlaces ListView { flex-grow: 1; margin: 0 1; }
 /* The menu: a row of switches beside the place box. Each one adds or
    removes a feature by putting a class on the screen. */
 Menu {
@@ -367,7 +386,143 @@ static BINDINGS: &[KeyBinding] = &[
         description: "Quit",
         show: true,
     },
+    KeyBinding {
+        key: KeyCode::Char('s'),
+        modifiers: KeyModifiers::CONTROL,
+        action: "save",
+        description: "Save",
+        show: true,
+    },
+    KeyBinding {
+        key: KeyCode::Char('f'),
+        modifiers: KeyModifiers::CONTROL,
+        action: "saved",
+        description: "Saved",
+        show: true,
+    },
+    saved_key('1', "saved_1"),
+    saved_key('2', "saved_2"),
+    saved_key('3', "saved_3"),
+    saved_key('4', "saved_4"),
+    saved_key('5', "saved_5"),
+    saved_key('6', "saved_6"),
+    saved_key('7', "saved_7"),
+    saved_key('8', "saved_8"),
+    saved_key('9', "saved_9"),
 ];
+
+/// Alt and a number: straight to that saved place.
+const fn saved_key(number: char, action: &'static str) -> KeyBinding {
+    KeyBinding {
+        key: KeyCode::Char(number),
+        modifiers: KeyModifiers::ALT,
+        action,
+        description: "Saved place",
+        show: false,
+    }
+}
+
+/// What the list of saved places was closed with: a place to go to, or
+/// nothing.
+struct Chosen(Option<String>);
+
+/// The list of saved places, shown over the screen.
+struct SavedPlaces {
+    favorites: Arc<Reactive<Favorites>>,
+    file: Option<PathBuf>,
+    own_id: Cell<Option<WidgetId>>,
+    /// Which place the bar is on.
+    at: Cell<usize>,
+}
+
+impl SavedPlaces {
+    /// Take the place under the bar off the list.
+    fn drop_place(&self, ctx: &AppContext) {
+        let mut kept = self.favorites.get_untracked();
+        let Some(gone) = kept.places().get(self.at.get()).cloned() else {
+            return;
+        };
+        kept.remove(&gone);
+        self.at
+            .set(self.at.get().min(kept.places().len().saturating_sub(1)));
+        if let Some(file) = &self.file {
+            let _ = favorites::save(file, &kept);
+        }
+        self.favorites.set(kept);
+        if let Some(id) = self.own_id.get() {
+            ctx.request_recompose(id);
+        }
+    }
+}
+
+impl Widget for SavedPlaces {
+    fn widget_type_name(&self) -> &'static str {
+        "SavedPlaces"
+    }
+
+    fn on_mount(&self, id: WidgetId) {
+        self.own_id.set(Some(id));
+    }
+
+    fn on_unmount(&self, _id: WidgetId) {
+        self.own_id.set(None);
+    }
+
+    fn compose(&self) -> Vec<Box<dyn Widget>> {
+        let places = self.favorites.get_untracked().places().to_vec();
+        let mut inside: Vec<Box<dyn Widget>> = vec![Box::new(Label::new("Saved places"))];
+        if places.is_empty() {
+            inside.push(Box::new(Label::new("Nothing saved yet.")));
+            inside.push(Box::new(Label::new("Ctrl+S saves the place on screen.")));
+        } else {
+            let list = ListView::new(places);
+            list.selected.set(self.at.get());
+            inside.push(Box::new(list));
+            inside.push(Box::new(Label::new("Enter goes  Del drops  Esc closes")));
+        }
+        inside
+    }
+
+    fn on_event(&self, event: &dyn std::any::Any, ctx: &AppContext) -> EventPropagation {
+        // keys the list has no use for come up to here as they are. A
+        // binding would not do: those are read from the widget with the
+        // keyboard and from the screen, and this is neither
+        if let Some(key) = event.downcast_ref::<crossterm::event::KeyEvent>() {
+            match key.code {
+                KeyCode::Esc => ctx.pop_screen_with(Chosen(None)),
+                KeyCode::Delete | KeyCode::Backspace => self.drop_place(ctx),
+                _ => return EventPropagation::Continue,
+            }
+            return EventPropagation::Stop;
+        }
+        if let Some(picked) = event.downcast_ref::<Selected>() {
+            ctx.pop_screen_with(Chosen(Some(picked.value.clone())));
+            return EventPropagation::Stop;
+        }
+        if let Some(moved) = event.downcast_ref::<Highlighted>() {
+            self.at.set(moved.index);
+            return EventPropagation::Stop;
+        }
+        EventPropagation::Continue
+    }
+
+    fn render(&self, ctx: &AppContext, area: Rect, buf: &mut Buffer) {
+        // the list sits over the dashboard, and a background colour
+        // alone leaves the letters and blocks under it showing: every
+        // cell is wiped
+        let fill = ctx
+            .theme_color_over("panel", None)
+            .unwrap_or(Color::Rgb(30, 34, 46));
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_symbol(" ");
+                    cell.set_style(Style::default().bg(fill));
+                }
+            }
+        }
+    }
+}
 
 /// Root screen. Owns the place and the fetches.
 pub struct WeatherScreen {
@@ -388,6 +543,10 @@ pub struct WeatherScreen {
     busy: Cell<bool>,
     radar: Arc<Reactive<RadarStatus>>,
     /// Whether the radar plays its last few sweeps. Shared with the view.
+    /// The saved places. Shared with the view, which stars one.
+    favorites: Arc<Reactive<Favorites>>,
+    /// Where they are kept, if anywhere.
+    favorites_file: RefCell<Option<PathBuf>>,
     radar_loop: Arc<AtomicBool>,
     /// True while the older sweeps of a loop are being fetched.
     radar_loop_loading: Arc<AtomicBool>,
@@ -418,6 +577,8 @@ impl WeatherScreen {
             refresh_timer: Cell::new(None),
             busy: Cell::new(false),
             radar: Arc::new(Reactive::new(RadarStatus::Off("No radar yet.".into()))),
+            favorites: Arc::new(Reactive::new(Favorites::default())),
+            favorites_file: RefCell::new(None),
             radar_loop: Arc::new(AtomicBool::new(false)),
             radar_loop_loading: Arc::new(AtomicBool::new(false)),
             radar_stale: Arc::new(AtomicBool::new(false)),
@@ -426,6 +587,56 @@ impl WeatherScreen {
             radar_timer: Cell::new(None),
             radar_busy: Cell::new(false),
         }
+    }
+
+    /// Keep the saved places in `file`, and start with what it holds.
+    /// With no file they last as long as the app runs.
+    pub fn with_favorites_file(self, file: Option<PathBuf>) -> Self {
+        if let Some(file) = &file {
+            self.favorites.set(favorites::load(file));
+        }
+        *self.favorites_file.borrow_mut() = file;
+        self
+    }
+
+    /// Show the forecast for `place`.
+    fn go(&self, place: &str, ctx: &AppContext) {
+        *self.place.borrow_mut() = place.trim().to_string();
+        self.load(ctx, false);
+    }
+
+    /// Save the place on screen, or unsave it if it is saved.
+    fn save_place(&self) {
+        let Status::Ready(report) = self.status.get_untracked() else {
+            return;
+        };
+        let mut kept = self.favorites.get_untracked();
+        kept.toggle(&report.place);
+        if let Some(file) = self.favorites_file.borrow().as_ref() {
+            if let Err(why) = favorites::save(file, &kept) {
+                self.note.set(why);
+            }
+        }
+        self.favorites.set(kept);
+    }
+
+    /// Open the list of saved places and wait for what it is closed with.
+    fn open_saved(&self, ctx: &AppContext) {
+        let Some(id) = self.own_id.get() else { return };
+        let list = SavedPlaces {
+            favorites: self.favorites.clone(),
+            file: self.favorites_file.borrow().clone(),
+            own_id: Cell::new(None),
+            at: Cell::new(0),
+        };
+        let closed = ctx.push_screen_wait(Box::new(ModalScreen::new(Box::new(list))));
+        ctx.run_worker(id, async move {
+            let chosen = closed
+                .await
+                .ok()
+                .and_then(|with| with.downcast::<Chosen>().ok());
+            chosen.map(|chosen| *chosen).unwrap_or(Chosen(None))
+        });
     }
 
     /// Get radar sweeps from `fetcher` and not from the network, and
@@ -574,6 +785,7 @@ impl Widget for WeatherScreen {
             radar_loop: self.radar_loop.clone(),
             radar_loop_loading: self.radar_loop_loading.clone(),
             radar_stale: self.radar_stale.clone(),
+            favorites: self.favorites.clone(),
         };
         vec![
             Box::new(Header::new("Weather")),
@@ -678,14 +890,36 @@ impl Widget for WeatherScreen {
                 }
             }
             "quit" => ctx.quit(),
-            _ => {}
+            "save" => self.save_place(),
+            "saved" => self.open_saved(ctx),
+            _ => {
+                // "saved_3" is the third saved place, if there is one
+                let nth = action
+                    .strip_prefix("saved_")
+                    .and_then(|n| n.parse::<usize>().ok());
+                let place = nth.and_then(|n| {
+                    self.favorites
+                        .get_untracked()
+                        .places()
+                        .get(n.wrapping_sub(1))
+                        .cloned()
+                });
+                if let Some(place) = place {
+                    self.go(&place, ctx);
+                }
+            }
         }
     }
 
     fn on_event(&self, event: &dyn std::any::Any, ctx: &AppContext) -> EventPropagation {
         if let Some(submitted) = event.downcast_ref::<Submitted>() {
-            *self.place.borrow_mut() = submitted.value.trim().to_string();
-            self.load(ctx, false);
+            self.go(&submitted.value, ctx);
+            return EventPropagation::Stop;
+        }
+        if let Some(closed) = event.downcast_ref::<WorkerResult<Chosen>>() {
+            if let Chosen(Some(place)) = &closed.value {
+                self.go(place, ctx);
+            }
             return EventPropagation::Stop;
         }
         if let Some(tick) = event.downcast_ref::<TimerTick>() {
@@ -786,6 +1020,7 @@ struct Shared {
     radar_loop: Arc<AtomicBool>,
     radar_loop_loading: Arc<AtomicBool>,
     radar_stale: Arc<AtomicBool>,
+    favorites: Arc<Reactive<Favorites>>,
 }
 
 /// One entry in a group: a panel that paints, or a group inside it.
@@ -830,6 +1065,7 @@ impl Widget for Group {
                     radar_loop: self.shared.radar_loop.clone(),
                     radar_loop_loading: self.shared.radar_loop_loading.clone(),
                     radar_stale: self.shared.radar_stale.clone(),
+                    favorites: self.shared.favorites.clone(),
                     radar_drawn: RefCell::new(Vec::new()),
                 }) as Box<dyn Widget>,
                 Node::PlaceBox => Box::new(Input::new("Zip or city, then Enter")),
@@ -931,6 +1167,7 @@ struct Panel {
     radar_loop: Arc<AtomicBool>,
     radar_loop_loading: Arc<AtomicBool>,
     radar_stale: Arc<AtomicBool>,
+    favorites: Arc<Reactive<Favorites>>,
     /// Radar pictures already drawn, and what each was drawn from, so a
     /// sweep is worked out once and not on every frame it is shown.
     radar_drawn: RefCell<Vec<(u64, Canvas)>>,
@@ -1078,7 +1315,10 @@ impl Widget for Panel {
             _ => return,
         };
         match self.part {
-            Part::Hero => paint_hero(&mut pen, &report, self.clock(ctx)),
+            Part::Hero => {
+                let saved = self.favorites.get_untracked().contains(&report.place);
+                paint_hero(&mut pen, &report, saved, self.clock(ctx))
+            }
             Part::Today => {
                 if let Some(today) = report.days.first() {
                     paint_today(&mut pen, today);
@@ -1192,7 +1432,7 @@ fn day_label(date: &str) -> String {
 
 /// The sky, the icon, the big temperature and the current readings.
 /// `clock` is the animation time in seconds, None for a still picture.
-fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
+fn paint_hero(pen: &mut Pen, report: &Report, saved: bool, clock: Option<f32>) {
     // drawn for at least six rows; a shorter box clips it
     let hero_rows = pen.area.height.max(6);
     let big_temp = pen.area.width >= gfx::BIG_TEMP_COLS;
@@ -1276,8 +1516,13 @@ fn paint_hero(pen: &mut Pen, report: &Report, clock: Option<f32>) {
         .map(|d| format!("Sun up {}, down {}", d.sunrise, d.sunset))
         .unwrap_or_default();
     let first = (hero_rows - 6) / 2;
+    // a saved place wears a star
+    let name = match saved {
+        true => format!("{} ★", report.place),
+        false => report.place.clone(),
+    };
     let lines = [
-        (first, report.place.as_str(), true),
+        (first, name.as_str(), true),
         (first + 2, now.desc.as_str(), true),
         (first + 3, feels.as_str(), false),
         (first + 4, wind.as_str(), false),

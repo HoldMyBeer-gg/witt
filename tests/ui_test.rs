@@ -1603,3 +1603,242 @@ async fn work_off_the_thread_hands_back_its_answer() {
     let failed: Result<(), String> = witt::ui::off_thread(|| Err("no".into())).await;
     assert_eq!(failed, Err("no".into()));
 }
+
+/// A file for one test's saved places, holding `text` if there is any.
+fn places_file(name: &str, text: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("witt-ui-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let path = folder.join("favorites");
+    if !text.is_empty() {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&path, text).unwrap();
+    }
+    path
+}
+
+/// Seattle on screen, saved places in `file`, and a record of every
+/// place a forecast is asked for.
+fn saving_app(file: &std::path::Path) -> (TestApp, Arc<std::sync::Mutex<Vec<String>>>) {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let file = file.to_path_buf();
+    let report = weather::parse(SEATTLE).unwrap();
+    let app = TestApp::new_styled(140, 52, CSS, move || {
+        let (log, answer) = (log.clone(), report.clone());
+        Box::new(
+            WeatherScreen::with_status("Seattle", Status::Ready(report.clone()))
+                .with_fetcher(Arc::new(move |place: &str| {
+                    log.lock().unwrap().push(place.to_string());
+                    let mut answer = answer.clone();
+                    answer.place = place.to_string();
+                    Ok(answer)
+                }))
+                .with_favorites_file(Some(file.clone())),
+        )
+    });
+    (app, asked)
+}
+
+#[tokio::test]
+async fn ctrl_s_saves_the_place_on_screen_and_stars_it() {
+    local(async {
+        let file = places_file("star", "");
+        let (mut app, _) = saving_app(&file);
+        app.pilot().settle().await;
+        assert!(!screen_text(&app).contains('★'), "{}", screen_text(&app));
+        ctrl(&mut app, 's').await;
+        wait_for(&mut app, "Seattle, Washington ★").await;
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "Seattle, Washington\n"
+        );
+        // and again takes it off
+        ctrl(&mut app, 's').await;
+        let gone = app
+            .pilot()
+            .settle_until(
+                |app| !screen_text(app).contains('★'),
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+        assert!(gone, "{}", screen_text(&app));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_place_saved_before_is_starred_from_the_start() {
+    local(async {
+        let file = places_file("kept", "Tacoma, Washington\nseattle, washington\n");
+        let (mut app, _) = saving_app(&file);
+        wait_for(&mut app, "Seattle, Washington ★").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ctrl_f_lists_the_saved_places_and_enter_goes_to_one() {
+    local(async {
+        let file = places_file("list", "Tacoma, Washington\nJuneau, Alaska\n");
+        let (mut app, asked) = saving_app(&file);
+        app.pilot().settle().await;
+        assert!(!screen_text(&app).contains("Saved places"));
+        ctrl(&mut app, 'f').await;
+        let text = wait_for(&mut app, "Saved places").await;
+        assert!(
+            text.contains("Tacoma, Washington") && text.contains("Juneau, Alaska"),
+            "{text}"
+        );
+        app.pilot().press(KeyCode::Down).await;
+        app.pilot().press(KeyCode::Enter).await;
+        wait_for(&mut app, "Juneau, Alaska").await;
+        let gone = app
+            .pilot()
+            .settle_until(
+                |app| !screen_text(app).contains("Saved places"),
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+        assert!(gone, "{}", screen_text(&app));
+        assert_eq!(*asked.lock().unwrap(), ["Juneau, Alaska"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn esc_closes_the_saved_places_and_goes_nowhere() {
+    local(async {
+        let file = places_file("esc", "Tacoma, Washington\n");
+        let (mut app, asked) = saving_app(&file);
+        ctrl(&mut app, 'f').await;
+        wait_for(&mut app, "Saved places").await;
+        app.pilot().press(KeyCode::Esc).await;
+        let gone = app
+            .pilot()
+            .settle_until(
+                |app| !screen_text(app).contains("Saved places"),
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+        assert!(gone, "{}", screen_text(&app));
+        assert!(asked.lock().unwrap().is_empty());
+        // the dashboard is back, and its keys with it
+        wait_for(&mut app, "Seattle, Washington").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn delete_drops_a_saved_place_from_the_list() {
+    local(async {
+        let file = places_file("drop", "Tacoma, Washington\nJuneau, Alaska\n");
+        let (mut app, _) = saving_app(&file);
+        ctrl(&mut app, 'f').await;
+        wait_for(&mut app, "Tacoma, Washington").await;
+        app.pilot().press(KeyCode::Delete).await;
+        let gone = app
+            .pilot()
+            .settle_until(
+                |app| !screen_text(app).contains("Tacoma, Washington"),
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+        assert!(gone, "{}", screen_text(&app));
+        assert!(screen_text(&app).contains("Juneau, Alaska"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Juneau, Alaska\n");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn with_nothing_saved_the_list_says_how_to_save() {
+    local(async {
+        let file = places_file("none", "");
+        let (mut app, _) = saving_app(&file);
+        ctrl(&mut app, 'f').await;
+        let text = wait_for(&mut app, "Saved places").await;
+        assert!(text.contains("Ctrl+S saves the place on screen"), "{text}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn alt_and_a_number_goes_straight_to_a_saved_place() {
+    local(async {
+        let file = places_file("alt", "Tacoma, Washington\nJuneau, Alaska\n");
+        let (mut app, asked) = saving_app(&file);
+        app.pilot().settle().await;
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('2'), KeyModifiers::ALT)
+            .await;
+        wait_for(&mut app, "Juneau, Alaska").await;
+        // a number with nothing saved under it does nothing
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('7'), KeyModifiers::ALT)
+            .await;
+        app.pilot().settle().await;
+        assert_eq!(*asked.lock().unwrap(), ["Juneau, Alaska"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_footer_shows_the_keys_for_saved_places() {
+    local(async {
+        let file = places_file("foot", "");
+        let (mut app, _) = saving_app(&file);
+        app.pilot().settle().await;
+        let text = screen_text(&app);
+        let footer = text.lines().last().unwrap();
+        for word in ["Ctrl+S", "Save", "Ctrl+F", "Saved"] {
+            assert!(footer.contains(word), "no {word} in {footer}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_saved_places_hide_what_is_under_them() {
+    local(async {
+        let file = places_file("solid", "Tacoma, Washington\n");
+        let (mut app, _) = saving_app(&file);
+        ctrl(&mut app, 'f').await;
+        let text = wait_for(&mut app, "Saved places").await;
+        // every row between the top and bottom of the box: nothing of
+        // the banner or the hour cards shows between its sides
+        let top = text.lines().position(|l| l.contains('╭')).expect("no box");
+        let bottom = text
+            .lines()
+            .position(|l| l.contains('╰'))
+            .expect("no bottom");
+        assert_eq!(bottom - top, 13, "{text}");
+        for line in text.lines().skip(top + 1).take(bottom - top - 1) {
+            let cells: Vec<char> = line.chars().collect();
+            let left = cells.iter().position(|c| *c == '│').expect("no side");
+            let right = cells.iter().rposition(|c| *c == '│').expect("no side");
+            assert_eq!(right - left, 43, "{line}");
+            // the list wears the framework's focus bar down its left edge
+            let inside: String = cells[left + 1..right]
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| !(*i == 1 && **c == '▎'))
+                .map(|(_, c)| *c)
+                .collect();
+            assert!(
+                !inside.contains(['▀', '▁', '▎', '▕']),
+                "the screen shows through: {inside:?}"
+            );
+        }
+        // and the box is one colour inside
+        let buf = app.buffer();
+        let (x0, y0) = (3u16, top as u16 + 1);
+        let fill = buf[(x0, y0)].bg;
+        for y in y0..bottom as u16 {
+            for x in x0..x0 + 40 {
+                assert_eq!(buf[(x, y)].bg, fill, "at {x},{y}");
+            }
+        }
+    })
+    .await;
+}
