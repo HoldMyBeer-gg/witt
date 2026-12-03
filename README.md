@@ -83,6 +83,16 @@ witt reads the raw scan (NOAA NEXRAD Level II, from the public archive on AWS)
 and draws it itself, so it is as sharp as the terminal allows. A scan is about
 4 MB and the radar refreshes every ten minutes.
 
+For places in the United Kingdom, the picture comes from the Met Office's
+composite of all its radars: one file of about 120 KB for the whole country,
+a new one every fifteen minutes. It is drawn the same way, in the same
+colours.
+
+The UK radar contains public sector information licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), British
+Crown copyright, the Met Office, from its
+[open archive on AWS](https://registry.opendata.aws/met-office-uk-radar-observations/).
+
 ## The menu
 
 In a window 122 columns or wider, a row of switches sits beside the place

@@ -5,4 +5,5 @@ pub mod nws;
 pub mod radar;
 pub mod sun;
 pub mod ui;
+pub mod ukradar;
 pub mod weather;

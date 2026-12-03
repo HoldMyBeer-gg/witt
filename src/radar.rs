@@ -350,7 +350,12 @@ impl Shelf {
 
 /// The address of one scan.
 pub fn file_url(key: &str) -> String {
-    format!("{ARCHIVE}/{key}")
+    file_url_at(ARCHIVE, key)
+}
+
+/// Where a file called `key` is in a public archive.
+pub fn file_url_at(archive: &str, key: &str) -> String {
+    format!("{archive}/{key}")
 }
 
 /// When a scan began, from its name: `.../KATX20261202_143512_V06` is
@@ -365,7 +370,7 @@ pub fn key_time(key: &str) -> Option<i64> {
 }
 
 /// Days from 1970-01-01 to a date.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
@@ -408,6 +413,10 @@ pub fn fetch(lat: f64, lon: f64) -> Result<Polar, String> {
 pub fn fetch_recent(lat: f64, lon: f64, n: usize) -> Result<Vec<Polar>, String> {
     static SHELF: std::sync::OnceLock<Shelf> = std::sync::OnceLock::new();
     let shelf = SHELF.get_or_init(Shelf::default);
+    // Britain has its own radars, and one picture of all of them
+    if let Some(scans) = crate::ukradar::fetch_recent(lat, lon, n)? {
+        return Ok(scans);
+    }
     let points = crate::weather::get_any(&crate::nws::points_url(lat, lon))?;
     let station = station_for(&points)?;
     let now = std::time::SystemTime::now()

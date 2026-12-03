@@ -1,5 +1,6 @@
-//! Outlines of the US states, the Canadian provinces and Mexico, for
-//! drawing under a radar picture. The data is Natural Earth at 1:50m,
+//! Outlines of the US states, the Canadian provinces, Mexico and the
+//! British Isles with the coasts facing them, for drawing under a radar
+//! picture. The data is Natural Earth at 1:50m,
 //! which is in the public domain; `tools/make_outlines.py` packs it.
 
 use std::sync::OnceLock;

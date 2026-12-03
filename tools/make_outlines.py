@@ -8,7 +8,8 @@ ne_50m_admin_0_countries.geojson, from github.com/nvkelso/natural-earth-vector.
 
 The file is a list of rings. Each ring is a little-endian u16 count, then
 that many points as i16 latitude and i16 longitude in hundredths of a degree.
-It holds the US states, the Canadian provinces and the outline of Mexico.
+It holds the US states, the Canadian provinces, the outline of Mexico, and
+the British Isles with the coasts that face them.
 """
 import json
 import struct
@@ -26,6 +27,18 @@ def rings_of(geometry):
             yield ring
 
 
+WHOLE_COUNTRIES = (
+    "Mexico",
+    "United Kingdom",
+    "Ireland",
+    "Isle of Man",
+    "Jersey",
+    "Guernsey",
+    "France",
+    "Belgium",
+    "Netherlands",
+)
+
 rings = []
 states = json.load(open(states_path))
 for feature in states["features"]:
@@ -33,7 +46,8 @@ for feature in states["features"]:
         rings.extend(rings_of(feature["geometry"]))
 countries = json.load(open(countries_path))
 for feature in countries["features"]:
-    if feature["properties"].get("ADMIN") == "Mexico" or feature["properties"].get("admin") == "Mexico":
+    name = feature["properties"].get("ADMIN") or feature["properties"].get("admin")
+    if name in WHOLE_COUNTRIES:
         rings.extend(rings_of(feature["geometry"]))
 
 out = bytearray()
