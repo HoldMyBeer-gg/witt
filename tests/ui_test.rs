@@ -246,7 +246,7 @@ async fn a_tiny_terminal_does_not_panic() {
 fn hero_cells(app: &TestApp) -> Vec<String> {
     let buf = app.buffer();
     let mut cells = Vec::new();
-    for y in 4..12 {
+    for y in 3..11 {
         for x in 0..buf.area.width {
             let c = &buf[(x, y)];
             cells.push(format!("{}{:?}{:?}", c.symbol(), c.fg, c.bg));
@@ -570,13 +570,13 @@ fn column_of(app: &TestApp, y: u16, needle: &str) -> Option<u16> {
 async fn on_kitty_the_readings_sit_on_the_pixel_sky() {
     local(async {
         let app = pixel_app(100, 34, weather::parse(SEATTLE).unwrap());
-        // rows 4 to 11 are the sky banner: a picture from edge to edge
-        for y in 4..12 {
+        // rows 3 to 10 are the sky banner: a picture from edge to edge
+        for y in 3..11 {
             assert!(is_picture(&app, 0, y), "no picture at the start of row {y}");
             assert!(is_picture(&app, 99, y), "no picture at the end of row {y}");
         }
         // the place name is written over it, not pushed off to a strip
-        let (y, x) = (4..12)
+        let (y, x) = (3..11)
             .find_map(|y| column_of(&app, y, "Seattle, Washington").map(|x| (y, x)))
             .expect("no place name on the sky");
         assert!(x < 60, "the place name is at column {x}, off to the side");
@@ -607,7 +607,7 @@ async fn on_sixel_the_readings_sit_on_the_pixel_sky_too() {
         .with_css(CSS)
         .with_image_protocol(ImageProtocol::Sixel);
         let app = TestApp::from_app(100, 34, app);
-        let x = (4..12)
+        let x = (3..11)
             .find_map(|y| column_of(&app, y, "Seattle, Washington"))
             .expect("no place name");
         assert!(x < 60, "the place name is at column {x}, off to the side");
@@ -807,41 +807,40 @@ async fn a_wide_dashboard_has_room_for_long_descriptions_in_the_days_ahead() {
 }
 
 #[tokio::test]
-async fn the_place_box_is_the_stock_textual_field() {
+async fn the_place_box_is_one_short_row_with_a_gap_under_it() {
     local(async {
         let app = app_with(100, 34, Status::Ready(weather::parse(SEATTLE).unwrap()));
         let text = screen_text(&app);
         let rows: Vec<&str> = text.lines().collect();
-        // rows 1 to 3 are the box: Textual's tall border, whose sides run
-        // the full height
-        assert!(rows[1].contains('▔'), "{:?}", rows[1]);
-        // nothing but the frame above and below the text, so the text
-        // sits in the middle of the box
-        assert!(!rows[1].contains("Place"), "{:?}", rows[1]);
-        assert!(rows[3].contains('▁'), "{:?}", rows[3]);
+        // row 1 is the whole box: no frame, just the field
+        assert!(rows[1].contains("Zip or city"), "{:?}", rows[1]);
+        assert!(
+            !text.contains('▔') || !rows[1].contains('▔'),
+            "{:?}",
+            rows[1]
+        );
+        assert!(!rows[1].contains('▊'), "{:?}", rows[1]);
+        // a clear row, then the sky
+        assert!(rows[2].trim().is_empty(), "{:?}", rows[2]);
+        assert!(rows[3].contains('▀'), "{:?}", rows[3]);
+        // wide enough for a city, not the whole window
         let buf = app.buffer();
-        for y in 1..=3 {
-            assert_eq!(buf[(0, y)].symbol(), "▊", "row {y}\n{text}");
-            assert_eq!(buf[(99, y)].symbol(), "▎", "row {y}\n{text}");
-        }
-        // one solid field: the frame's rows share the inside's colour,
-        // and that is not the screen's
-        let inside = buf[(50, 2)].bg;
-        assert_eq!(buf[(50, 1)].bg, inside);
-        assert_eq!(buf[(50, 3)].bg, inside);
-        assert_ne!(inside, buf[(99, 2)].bg, "{text}");
+        let field = buf[(5, 1)].bg;
+        assert_eq!(buf[(30, 1)].bg, field);
+        assert_ne!(buf[(45, 1)].bg, field, "{text}");
+        assert_ne!(buf[(5, 2)].bg, field, "{text}");
     })
     .await;
 }
 
 #[tokio::test]
-async fn the_place_box_frame_changes_colour_when_the_keyboard_leaves_it() {
+async fn the_place_box_changes_colour_when_the_keyboard_leaves_it() {
     local(async {
         let mut app = app_with(140, 44, Status::Ready(weather::parse(SEATTLE).unwrap()));
         // the box has the keyboard from the start
-        let with_keyboard = app.buffer()[(1, 1)].fg;
+        let with_keyboard = app.buffer()[(5, 1)].bg;
         app.pilot().press(KeyCode::Tab).await;
-        assert_ne!(app.buffer()[(1, 1)].fg, with_keyboard);
+        assert_ne!(app.buffer()[(5, 1)].bg, with_keyboard);
     })
     .await;
 }
@@ -869,12 +868,12 @@ async fn text_on_the_sky_takes_the_colour_of_the_cloud_behind_each_letter() {
         gfx::draw_backdrop(&mut behind, kind, phase == gfx::Phase::Night, drift, 0.0);
 
         let line = "Wind S 19 mph   Humidity 77%";
-        let (y, x) = (4..12)
+        let (y, x) = (3..11)
             .find_map(|y| column_of(&app, y, line).map(|x| (y, x)))
             .expect("no wind line on the sky");
         let mut shades = std::collections::HashSet::new();
         for i in 0..line.chars().count() as u16 {
-            let (r, g, b) = behind.cell_colour((x + i) as usize, (y - 4) as usize);
+            let (r, g, b) = behind.cell_colour((x + i) as usize, (y - 3) as usize);
             assert_eq!(
                 app.buffer()[(x + i, y)].bg,
                 Color::Rgb(r, g, b),
@@ -1090,16 +1089,19 @@ async fn the_menu_stands_clear_of_the_place_box() {
     local(async {
         let app = radar_app(140, 52, Ok(rain_patch()));
         let text = screen_text(&app);
-        let row: Vec<char> = text.lines().nth(2).unwrap().chars().collect();
+        // the switches share the box's row
+        let row: Vec<char> = text.lines().nth(1).unwrap().chars().collect();
         let first = row.iter().position(|c| *c == '✓').expect("no switch");
-        let edge = row[..first]
-            .iter()
-            .rposition(|c| *c == '▎')
-            .expect("no place box edge");
+        let buf = app.buffer();
+        let field = buf[(5, 1)].bg;
+        let edge = (0..first as u16)
+            .rev()
+            .find(|x| buf[(*x, 1)].bg == field)
+            .unwrap();
         assert!(
-            first >= edge + 3,
+            first >= edge as usize + 3,
             "the first switch is {} cells from the box",
-            first - edge
+            first - edge as usize
         );
     })
     .await;

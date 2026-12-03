@@ -43,22 +43,29 @@ Footer {
     background: $panel;
     color: $text;
 }
-/* The place box wears the same thin frame and inside colour as the
-   cards, and its frame brightens while it has the keyboard. */
+/* The top bar: the place box and the menu on one row, and a clear row
+   between them and the sky. */
 TopBar {
-    height: 3;
+    height: 2;
     layout-direction: horizontal;
 }
-/* The place box is the stock Input, as wide as there is room for. */
-Input { flex-grow: 1; }
+/* The place box is Textual's compact Input: one row, no frame, and only
+   as wide as a city name needs. */
+Input {
+    border: none;
+    height: 1;
+    width: 34;
+    padding: 0 1;
+}
+Input:focus { border: none; }
 /* The menu: a row of switches beside the place box. Each one adds or
    removes a feature by putting a class on the screen. */
 Menu {
     width: 75;
-    height: 3;
+    height: 1;
     layout-direction: vertical;
 }
-MenuGap { height: 1; }
+MenuGap { display: none; }
 MenuPad {
     width: 3;
     height: 1;
