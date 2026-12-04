@@ -88,7 +88,8 @@ pub fn query_for(place: &str) -> String {
     if place.len() == 5 && place.bytes().all(|b| b.is_ascii_digit()) {
         return format!("{place},US");
     }
-    place.split_whitespace().collect::<Vec<_>>().join("+")
+    // a comma parts a town from its region, and is safe in a path
+    crate::geo::encoded(place).replace("%2C", ",")
 }
 
 /// The JSON forecast URL for what the user typed.
@@ -555,14 +556,40 @@ pub fn brief(curl_stderr: &str) -> String {
     }
 }
 
-fn curl(url: &str, fail_on_error_status: bool) -> Result<String, String> {
-    let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-sS", "-m", "20", "-A", "witt/0.1"]);
+/// What curl is run with to get `url`: one address, read as written
+/// (`-g`, so braces and brackets are not ranges of addresses), over
+/// https and nothing else, wherever the server sends it on.
+fn curl_args(url: &str, fail_on_error_status: bool) -> Vec<String> {
+    curl_args_within(url, fail_on_error_status, 20)
+}
+
+fn curl_args_within(url: &str, fail_on_error_status: bool, seconds: u32) -> Vec<String> {
+    let mut args: Vec<String> = ["-sS", "-g", "--proto", "=https", "--proto-redir", "=https"]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    args.extend(["-m".to_string(), seconds.to_string()]);
+    args.extend(["-A".to_string(), "witt/0.1".to_string()]);
     if fail_on_error_status {
-        cmd.arg("-f");
+        args.push("-f".to_string());
     }
-    let out = cmd
-        .arg(url)
+    args.push(url.to_string());
+    args
+}
+
+/// Only an https address is ever handed to curl: not a file, not a
+/// switch, not another protocol.
+fn https_only(url: &str) -> Result<(), String> {
+    match url.starts_with("https://") && !url.chars().any(|c| c.is_control() || c == ' ') {
+        true => Ok(()),
+        false => Err("not an https address".to_string()),
+    }
+}
+
+fn curl(url: &str, fail_on_error_status: bool) -> Result<String, String> {
+    https_only(url)?;
+    let out = std::process::Command::new("curl")
+        .args(curl_args(url, fail_on_error_status))
         .output()
         .map_err(|e| format!("could not run curl: {e}"))?;
     if !out.status.success() {
@@ -573,8 +600,9 @@ fn curl(url: &str, fail_on_error_status: bool) -> Result<String, String> {
 
 /// Download a file as bytes. An error status is a failure.
 pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    https_only(url)?;
     let out = std::process::Command::new("curl")
-        .args(["-sS", "-f", "-m", "60", "-A", "witt/0.1", url])
+        .args(curl_args_within(url, true, 60))
         .output()
         .map_err(|e| format!("could not run curl: {e}"))?;
     if !out.status.success() {
@@ -656,6 +684,41 @@ pub fn fetch(place: &str) -> Result<Report, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_place_cannot_change_the_forecast_address() {
+        let url = url_for("../v2/x?format=evil#frag");
+        assert_eq!(
+            url,
+            "https://wttr.in/..%2Fv2%2Fx%3Fformat%3Devil%23frag?format=j1"
+        );
+        assert!(!url_for("x{a,b}[1-9]").contains(['{', '}', '[', ']']));
+        // what a place is written with stays readable
+        assert_eq!(query_for("Paris, France"), "Paris,+France");
+        assert_eq!(query_for("90210"), "90210,US");
+        assert_eq!(query_for("Coeur d'Alene"), "Coeur+d%27Alene");
+    }
+
+    #[test]
+    fn curl_is_held_to_one_https_address() {
+        let args = curl_args("https://wttr.in/x", true);
+        // no reading braces and brackets as ranges of addresses
+        assert!(args.iter().any(|a| a == "-g"), "{args:?}");
+        // and nothing but https, however the server redirects
+        let at = args.iter().position(|a| a == "--proto").unwrap();
+        assert_eq!(args[at + 1], "=https");
+        let at = args.iter().position(|a| a == "--proto-redir").unwrap();
+        assert_eq!(args[at + 1], "=https");
+        assert_eq!(args.last().unwrap(), "https://wttr.in/x");
+        assert!(args.iter().any(|a| a == "-f"));
+        assert!(!curl_args("https://wttr.in/x", false)
+            .iter()
+            .any(|a| a == "-f"));
+        // an address that is not https is never handed to curl
+        assert!(get("file:///etc/hostname").is_err());
+        assert!(get("-o/tmp/x").is_err());
+        assert!(get_bytes("http://example.com/").is_err());
+    }
 
     const SEATTLE: &str = include_str!("../tests/fixtures/seattle.json");
 

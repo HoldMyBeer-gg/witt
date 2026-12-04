@@ -23,7 +23,14 @@ pub fn hourly_url(points_json: &str) -> Result<String, String> {
         .pointer("/properties/forecastHourly")
         .and_then(Value::as_str)
     {
-        return Ok(url.to_string());
+        // the address comes from the network; it is followed only if it
+        // is the forecast service's own
+        let ours = url.starts_with("https://api.weather.gov/")
+            && !url.chars().any(|c| c.is_control() || " {}[]".contains(c));
+        return match ours {
+            true => Ok(url.to_string()),
+            false => Err("weather.gov named a forecast address that is not its own".to_string()),
+        };
     }
     let why = root
         .get("detail")
@@ -306,6 +313,20 @@ pub fn fetch_at(spot: &Spot) -> Result<Report, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hourly_forecast_must_be_at_weather_gov() {
+        for bad in [
+            "file:///etc/passwd",
+            "http://api.weather.gov/gridpoints/SEW/125,68/forecast/hourly",
+            "https://api.weather.gov.evil.example/x",
+            "https://evil.example/https://api.weather.gov/",
+            "https://api.weather.gov/x{1,2}",
+        ] {
+            let body = format!(r#"{{"properties":{{"forecastHourly":"{bad}"}}}}"#);
+            assert!(hourly_url(&body).is_err(), "{bad}");
+        }
+    }
     use crate::weather::{kind_for, Kind};
 
     const POINTS: &str = include_str!("../tests/fixtures/nws_points_seattle.json");

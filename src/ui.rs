@@ -655,7 +655,7 @@ impl WeatherScreen {
 
     /// Show the forecast for `place`.
     fn go(&self, place: &str, ctx: &AppContext) {
-        *self.place.borrow_mut() = place.trim().to_string();
+        *self.place.borrow_mut() = crate::geo::clean(place);
         self.load(ctx, false);
     }
 
@@ -668,8 +668,10 @@ impl WeatherScreen {
         // what was typed to find it is kept too: a zip finds the same spot
         // again, where the name it came back with may not
         let typed = self.place.borrow().clone();
+        let full = kept.is_full() && !kept.contains(&report.place);
         let said = match kept.toggle_asked(&report.place, &typed) {
             true => format!("Saved {}", report.place),
+            false if full => format!("The list is full at {} places", favorites::MOST),
             false => format!("Removed {}", report.place),
         };
         let wrote = match self.favorites_file.borrow().as_ref() {

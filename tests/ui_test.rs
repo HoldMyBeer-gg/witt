@@ -1721,6 +1721,50 @@ async fn a_place_found_by_zip_is_saved_with_its_zip() {
 }
 
 #[tokio::test]
+async fn what_is_typed_in_the_box_is_cleaned_before_it_is_looked_up() {
+    local(async {
+        let file = places_file("typed", "");
+        let (mut app, asked) = saving_app(&file);
+        app.pilot().settle().await;
+        {
+            let mut pilot = app.pilot();
+            pilot
+                .type_text(&format!("  Tacoma   {}", "A".repeat(300)))
+                .await;
+            pilot.press(KeyCode::Enter).await;
+        }
+        let went = app
+            .pilot()
+            .settle_until(
+                |_| !asked.lock().unwrap().is_empty(),
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+        assert!(went, "{}", screen_text(&app));
+        let asked = asked.lock().unwrap()[0].clone();
+        assert!(asked.starts_with("Tacoma AAAA"), "{asked}");
+        assert_eq!(asked.chars().count(), witt::geo::LONGEST);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_list_says_when_it_is_full() {
+    local(async {
+        let many: String = (0..witt::favorites::MOST)
+            .map(|n| format!("Place {n}\n"))
+            .collect();
+        let file = places_file("full", &many);
+        let (mut app, _) = saving_app(&file);
+        app.pilot().settle().await;
+        ctrl(&mut app, 's').await;
+        wait_for(&mut app, "The list is full").await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), many);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_place_saved_before_is_starred_from_the_start() {
     local(async {
         let file = places_file("kept", "Tacoma, Washington\nseattle, washington\n");

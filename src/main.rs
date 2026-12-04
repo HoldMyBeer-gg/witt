@@ -51,7 +51,7 @@ fn options(args: &[String]) -> Options {
         .collect();
     let asked = args.iter().find_map(|a| units_switch(a));
     Options {
-        place: words.join(" "),
+        place: witt::geo::clean(&words.join(" ")),
         still: args.iter().any(|a| a == "--still"),
         units: asked.unwrap_or_default(),
         units_asked: asked.is_some(),
@@ -86,6 +86,18 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_place_on_the_command_line_is_cleaned() {
+        let args = [
+            "Los".to_string(),
+            "Angeles\x1b[2J".to_string(),
+            "A".repeat(500),
+        ];
+        let place = options(&args).place;
+        assert!(place.starts_with("Los Angeles[2J A"), "{place}");
+        assert_eq!(place.chars().count(), witt::geo::LONGEST);
+    }
     use witt::weather::Units;
 
     fn opts(line: &str) -> Options {

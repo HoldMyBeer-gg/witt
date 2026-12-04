@@ -4,6 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::geo::{clean, LONGEST};
+
+/// The most places the list holds. A longer file is read this far.
+pub const MOST: usize = 50;
+
 /// One saved place: the name it goes by, and what to ask the forecast
 /// for to find it again. A place found by zip code keeps its zip, since
 /// its name alone may find somewhere else.
@@ -17,9 +22,16 @@ impl Place {
     /// A line of the file: `name`, or `name = what to ask for`.
     fn parse(line: &str) -> Option<Self> {
         let (name, ask) = match line.split_once('=') {
-            Some((name, ask)) => (tidy(name), tidy(ask)),
-            None => (tidy(line), String::new()),
+            Some((name, ask)) => (name, ask),
+            None => (line, ""),
         };
+        // the file is anyone's to edit: a line too long to be a place is
+        // skipped whole, not cut into some other place
+        let fits = |part: &str| part.trim().chars().count() <= LONGEST;
+        if !fits(name) || !fits(ask) {
+            return None;
+        }
+        let (name, ask) = (tidy(name), tidy(ask));
         if name.is_empty() || name.starts_with('#') {
             return None;
         }
@@ -56,6 +68,9 @@ impl Favorites {
     pub fn parse(text: &str) -> Self {
         let mut favorites = Self::default();
         for place in text.lines().filter_map(Place::parse) {
+            if favorites.is_full() {
+                break;
+            }
             if !favorites.contains(&place.name) {
                 favorites.places.push(place);
             }
@@ -66,6 +81,11 @@ impl Favorites {
     /// The text of the file.
     pub fn to_text(&self) -> String {
         self.places.iter().map(Place::line).collect()
+    }
+
+    /// True when the list holds all it can.
+    pub fn is_full(&self) -> bool {
+        self.places.len() >= MOST
     }
 
     /// The names of the places, in order.
@@ -107,6 +127,9 @@ impl Favorites {
             self.remove(&name);
             return false;
         }
+        if self.is_full() {
+            return false;
+        }
         self.places.push(Place::found_by(name, ask));
         true
     }
@@ -120,7 +143,7 @@ impl Favorites {
 
 /// A place with its spare spaces taken out.
 fn tidy(place: &str) -> String {
-    place.split_whitespace().collect::<Vec<_>>().join(" ")
+    clean(place)
 }
 
 /// What two spellings of one place have in common.
@@ -172,6 +195,27 @@ pub fn save(path: &Path, favorites: &Favorites) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_is_not_trusted() {
+        let long = "A".repeat(10_000);
+        let text = format!(
+            "Tacoma\x1b[2J, Washington\n{long} = 999999\nJuneau, Alaska = {long}\nOrlando,\tFlorida = 32825\n"
+        );
+        let favorites = Favorites::parse(&text);
+        // a line too long to be a place is no place; the rest is cleaned
+        assert_eq!(
+            favorites.names(),
+            ["Tacoma[2J, Washington", "Orlando, Florida"]
+        );
+        // and a file of any length is a short list
+        let many: String = (0..5000).map(|n| format!("Place {n}\n")).collect();
+        assert_eq!(Favorites::parse(&many).names().len(), MOST);
+        // one more than the list holds is not saved
+        let mut full = Favorites::parse(&many);
+        assert!(!full.toggle("One Too Many"));
+        assert_eq!(full.names().len(), MOST);
+    }
 
     #[test]
     fn the_file_is_one_place_to_a_line() {

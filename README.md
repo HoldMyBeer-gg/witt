@@ -54,6 +54,10 @@ finds the same spot and not another town of that name. Its line reads
 `Beverly Hills, California = 90210`: the name shown, then what is looked
 up.
 
+The file is read with care, since anyone can edit it: a line over 80
+characters is skipped, characters that are not for reading are dropped,
+and the list stops at 50 places.
+
 ## Sizes
 
 The layout is one textual-rs stylesheet with `@media` rules, counted in

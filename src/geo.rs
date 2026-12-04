@@ -11,13 +11,51 @@ pub struct Spot {
     pub lon: f64,
 }
 
+/// The most characters a place is typed or saved with.
+pub const LONGEST: usize = 80;
+
+/// What was typed, made fit to show and to look up: characters that are
+/// not for reading are dropped, spaces of any kind become one space, and
+/// it is cut at [`LONGEST`]. Everything typed, read from the saved places
+/// or given on the command line goes through here first.
+pub fn clean(typed: &str) -> String {
+    let unseen = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let readable: String = typed
+        .chars()
+        .filter(|&c| c.is_whitespace() || !(c.is_control() || unseen(c)))
+        .collect();
+    let spaced = readable.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = spaced.chars().take(LONGEST).collect();
+    cut.trim_end().to_string()
+}
+
+/// `text` written so that it is one part of a web address and nothing
+/// more: every byte but letters, digits and `-._~` is percent-encoded,
+/// and spaces between words become `+`.
+pub fn encoded(text: &str) -> String {
+    let word = |word: &str| {
+        let mut out = String::new();
+        for byte in word.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    out.push(byte as char)
+                }
+                _ => out.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        out
+    };
+    let words: Vec<String> = text.split_whitespace().map(word).collect();
+    words.join("+")
+}
+
 /// The geocoder address for what the user typed.
 pub fn url_for(place: &str) -> String {
     let place = place.trim();
     // the lookup takes a name alone; what follows a comma chooses among
     // the places of that name, in `parse`
     let name = place.split(',').next().unwrap_or(place);
-    let name = name.split_whitespace().collect::<Vec<_>>().join("+");
+    let name = encoded(name);
     let country = if is_zip(place) { "&countryCode=US" } else { "" };
     format!(
         "https://geocoding-api.open-meteo.com/v1/search?name={name}{country}&count=10&language=en&format=json"
@@ -280,6 +318,34 @@ pub fn find_once(place: &str) -> Result<Spot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_typed_is_cleaned_before_it_is_used() {
+        // spare spaces go, and so does anything that is not for reading
+        assert_eq!(clean("  Los   Angeles \t"), "Los Angeles");
+        assert_eq!(clean("Tacoma\x1b[31m\x07\0\r\nWA"), "Tacoma[31m WA");
+        assert_eq!(clean("\u{202e}Paris\u{200b}"), "Paris");
+        // and it is no longer than a place name needs
+        let long = "A".repeat(10_000);
+        assert_eq!(clean(&long).chars().count(), LONGEST);
+        let wide = "é".repeat(500);
+        assert_eq!(clean(&wide).chars().count(), LONGEST);
+        assert_eq!(clean(""), "");
+    }
+
+    #[test]
+    fn a_typed_place_cannot_change_the_lookup_it_goes_into() {
+        let url = url_for("x&count=999#frag?y=1%00");
+        let query = url.split_once('?').unwrap().1;
+        assert!(
+            query.starts_with("name=x%26count%3D999%23frag%3Fy%3D1%2500&count=10"),
+            "{url}"
+        );
+        // curl reads braces and brackets as many addresses in one
+        let url = url_for("x{a,b}[1-9]");
+        assert!(!url.contains(['{', '}', '[', ']']), "{url}");
+        assert!(url_for("Zürich").contains("name=Z%C3%BCrich&"));
+    }
 
     #[test]
     fn a_zip_the_lookup_does_not_know_is_an_error_not_a_guess() {
