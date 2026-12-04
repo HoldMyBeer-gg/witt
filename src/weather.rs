@@ -344,6 +344,66 @@ pub fn pressure_inhg(mb: u32) -> String {
     format!("{:.2}", mb as f32 * 0.02953)
 }
 
+/// The units the figures are shown in. The forecast is kept in the
+/// units it arrives in; these turn a figure as it is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Units {
+    /// Fahrenheit, miles an hour, inches of mercury, miles.
+    #[default]
+    Imperial,
+    /// Celsius, kilometres an hour, hectopascals, kilometres.
+    Metric,
+}
+
+impl Units {
+    /// A temperature kept in Fahrenheit, in these units.
+    pub fn temp(self, f: i32) -> i32 {
+        match self {
+            Units::Imperial => f,
+            Units::Metric => ((f - 32) as f32 / 1.8).round() as i32,
+        }
+    }
+
+    /// The letter after the degree sign.
+    pub fn letter(self) -> char {
+        match self {
+            Units::Imperial => 'F',
+            Units::Metric => 'C',
+        }
+    }
+
+    /// A wind kept in miles an hour, in these units.
+    pub fn speed(self, mph: u32) -> u32 {
+        match self {
+            Units::Imperial => mph,
+            Units::Metric => (mph as f32 * 1.609_344).round() as u32,
+        }
+    }
+
+    pub fn speed_unit(self) -> &'static str {
+        match self {
+            Units::Imperial => "mph",
+            Units::Metric => "km/h",
+        }
+    }
+
+    /// A pressure kept in millibars, with its unit.
+    pub fn pressure(self, mb: u32) -> String {
+        match self {
+            Units::Imperial => format!("{} inHg", pressure_inhg(mb)),
+            Units::Metric => format!("{mb} hPa"),
+        }
+    }
+
+    /// A distance kept in miles, with its unit.
+    pub fn distance(self, miles: u32) -> String {
+        match self {
+            Units::Imperial => format!("{miles} mi"),
+            Units::Metric => format!("{} km", (miles as f32 * 1.609_344).round() as u32),
+        }
+    }
+}
+
 /// The usual word for a UV index.
 pub fn uv_word(uv: u32) -> &'static str {
     match uv {
@@ -866,5 +926,28 @@ mod tests {
         };
         let report = named(parse(SEATTLE).unwrap(), Some(&spot));
         assert_eq!(report.coords, Some((47.2529, -122.4443)));
+    }
+
+    #[test]
+    fn metric_turns_each_figure_into_the_unit_the_rest_of_the_world_reads() {
+        let (f, c) = (Units::Imperial, Units::Metric);
+        assert_eq!((f.temp(48), c.temp(48)), (48, 9));
+        assert_eq!((c.temp(32), c.temp(-40), c.temp(5)), (0, -40, -15));
+        // wttr.in's Fahrenheit is whole Celsius converted, and comes back whole
+        for whole in -30..=45 {
+            let there = (whole as f32 * 1.8 + 32.0).round() as i32;
+            assert_eq!(c.temp(there), whole);
+        }
+        assert_eq!((f.letter(), c.letter()), ('F', 'C'));
+        assert_eq!((f.speed(19), c.speed(19)), (19, 31));
+        assert_eq!((f.speed_unit(), c.speed_unit()), ("mph", "km/h"));
+        assert_eq!(
+            (f.pressure(1018), c.pressure(1018)),
+            ("30.06 inHg".into(), "1018 hPa".into())
+        );
+        assert_eq!(
+            (f.distance(6), c.distance(6)),
+            ("6 mi".into(), "10 km".into())
+        );
     }
 }

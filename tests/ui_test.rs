@@ -1887,3 +1887,48 @@ async fn ctrl_q_quits_with_the_saved_places_open() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn ctrl_u_switches_every_figure_to_metric_and_back() {
+    local(async {
+        let file = places_file("units", "");
+        let (mut app, _) = saving_app(&file);
+        app.pilot().settle().await;
+        let before = screen_text(&app);
+        assert!(before.contains("feels 48°F"), "{before}");
+        assert!(before.contains("19 mph"), "{before}");
+        ctrl(&mut app, 'u').await;
+        let text = wait_for(&mut app, "feels 9°C").await;
+        for want in ["31 km/h", "Dewpoint 8°C", "Visibility 16 km"] {
+            assert!(text.contains(want), "no {want} in:\n{text}");
+        }
+        // the pressure line is only drawn where the wind tile has room
+        assert_eq!(text.contains("hPa"), before.contains("inHg"), "{text}");
+        for gone in ["°F", "mph", "inHg", " mi "] {
+            assert!(!text.contains(gone), "still {gone} in:\n{text}");
+        }
+        // the hour cards and the days follow: 53 at most that day is 12
+        assert!(!text.contains("53°"), "{text}");
+        ctrl(&mut app, 'u').await;
+        wait_for(&mut app, "feels 48°F").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_screen_can_start_in_metric() {
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let app = TestApp::new_styled(140, 52, CSS, move || {
+            Box::new(
+                WeatherScreen::with_status("Seattle", Status::Ready(report))
+                    .with_fetcher(offline())
+                    .with_units(weather::Units::Metric),
+            )
+        });
+        let text = screen_text(&app);
+        assert!(text.contains("feels 9°C"), "{text}");
+        assert!(text.lines().last().unwrap().contains("Units"), "{text}");
+    })
+    .await;
+}

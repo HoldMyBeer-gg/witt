@@ -402,6 +402,13 @@ static BINDINGS: &[KeyBinding] = &[
         description: "Saved",
         show: true,
     },
+    KeyBinding {
+        key: KeyCode::Char('u'),
+        modifiers: KeyModifiers::CONTROL,
+        action: "units",
+        description: "Units",
+        show: true,
+    },
     saved_key('1', "saved_1"),
     saved_key('2', "saved_2"),
     saved_key('3', "saved_3"),
@@ -554,6 +561,8 @@ pub struct WeatherScreen {
     fetcher: RefCell<Fetcher>,
     /// Whether rain and snow fall. Shared with the view.
     motion: Arc<AtomicBool>,
+    /// Celsius and kilometres when set; Fahrenheit and miles when not.
+    metric: Arc<AtomicBool>,
     /// A word about the last refresh, shown beside the source.
     note: Arc<Reactive<String>>,
     refresh_every: Cell<Duration>,
@@ -594,6 +603,7 @@ impl WeatherScreen {
             fetch_on_mount: Cell::new(true),
             fetcher: RefCell::new(Arc::new(weather::fetch)),
             motion: Arc::new(AtomicBool::new(true)),
+            metric: Arc::new(AtomicBool::new(false)),
             note: Arc::new(Reactive::new(String::new())),
             refresh_every: Cell::new(REFRESH_EVERY),
             refresh_timer: Cell::new(None),
@@ -747,6 +757,13 @@ impl WeatherScreen {
     }
 
     /// Start with falling rain and snow on or off. Ctrl+T flips it.
+    /// Starts in these units. Ctrl+U switches.
+    pub fn with_units(self, units: weather::Units) -> Self {
+        self.metric
+            .store(units == weather::Units::Metric, Ordering::Relaxed);
+        self
+    }
+
     pub fn with_motion(self, on: bool) -> Self {
         self.motion.store(on, Ordering::Relaxed);
         self
@@ -810,6 +827,7 @@ impl Widget for WeatherScreen {
         let shared = Shared {
             status: self.status.clone(),
             motion: self.motion.clone(),
+            metric: self.metric.clone(),
             note: self.note.clone(),
             radar: self.radar.clone(),
             radar_loop: self.radar_loop.clone(),
@@ -909,6 +927,9 @@ impl Widget for WeatherScreen {
             "refresh" => self.load(ctx, true),
             "motion" => {
                 self.motion.fetch_xor(true, Ordering::Relaxed);
+            }
+            "units" => {
+                self.metric.fetch_xor(true, Ordering::Relaxed);
             }
             "view" => {
                 if let Some(id) = self.own_id.get() {
@@ -1046,6 +1067,8 @@ impl Widget for WeatherScreen {
 struct Shared {
     status: Arc<Reactive<Status>>,
     motion: Arc<AtomicBool>,
+    /// Celsius and kilometres when set; Fahrenheit and miles when not.
+    metric: Arc<AtomicBool>,
     note: Arc<Reactive<String>>,
     radar: Arc<Reactive<RadarStatus>>,
     radar_loop: Arc<AtomicBool>,
@@ -1090,6 +1113,7 @@ impl Widget for Group {
                     status: self.shared.status.clone(),
                     own_id: Cell::new(None),
                     motion: self.shared.motion.clone(),
+                    metric: self.shared.metric.clone(),
                     note: self.shared.note.clone(),
                     born: Instant::now(),
                     pictures: (0..PICTURES).map(|_| Picture::new()).collect(),
@@ -1191,6 +1215,8 @@ struct Panel {
     status: Arc<Reactive<Status>>,
     own_id: Cell<Option<WidgetId>>,
     motion: Arc<AtomicBool>,
+    /// Celsius and kilometres when set; Fahrenheit and miles when not.
+    metric: Arc<AtomicBool>,
     note: Arc<Reactive<String>>,
     /// Zero on the animation clock.
     born: Instant,
@@ -1303,6 +1329,11 @@ impl Widget for Panel {
             ctx,
             pictures: &self.pictures,
             scale: pixel_scale(ctx),
+            units: if self.metric.load(Ordering::Relaxed) {
+                weather::Units::Metric
+            } else {
+                weather::Units::Imperial
+            },
         };
         if matches!(self.part, Part::Radar | Part::RadarFull) {
             let full = self.part == Part::RadarFull;
@@ -1390,6 +1421,8 @@ struct Pen<'a> {
     /// A character cell's size in real dots for true pixels; None for
     /// half blocks.
     scale: Option<(usize, usize)>,
+    /// The units every figure is drawn in.
+    units: weather::Units,
 }
 
 impl Pen<'_> {
@@ -1531,7 +1564,7 @@ fn paint_hero(pen: &mut Pen, report: &Report, saved: bool, said: Option<&str>, c
     let mut text_x = (size * 1.4).ceil() as usize + 4;
 
     if big_temp {
-        let label = format!("{}°", now.temp_f);
+        let label = format!("{}°", pen.units.temp(now.temp_f));
         let y = (height - 10) / 2;
         let ink = gfx::ink_for(clear.cell_colour(text_x, y / 2 + 2));
         // a soft shadow lifts the digits off the sky
@@ -1543,14 +1576,24 @@ fn paint_hero(pen: &mut Pen, report: &Report, saved: bool, said: Option<&str>, c
     // keeps the picture whole around them.
     pen.picture(0, &sky, 0, 0);
 
+    let u = pen.units;
     let feels = if big_temp {
-        format!("feels {}°F", now.feels_f)
+        format!("feels {}°{}", u.temp(now.feels_f), u.letter())
     } else {
-        format!("{}°F  feels {}°F", now.temp_f, now.feels_f)
+        format!(
+            "{}°{}  feels {}°{}",
+            u.temp(now.temp_f),
+            u.letter(),
+            u.temp(now.feels_f),
+            u.letter()
+        )
     };
     let wind = format!(
-        "Wind {} {} mph   Humidity {}%",
-        now.wind_dir, now.wind_mph, now.humidity
+        "Wind {} {} {}   Humidity {}%",
+        now.wind_dir,
+        u.speed(now.wind_mph),
+        u.speed_unit(),
+        now.humidity
     );
     let sun = today
         .map(|d| format!("Sun up {}, down {}", d.sunrise, d.sunset))
@@ -1619,7 +1662,12 @@ fn paint_today(pen: &mut Pen, today: &Day) {
         let style = base
             .fg(rgb(gfx::temp_colour(h.temp_f)))
             .add_modifier(Modifier::BOLD);
-        pen.put(x, y, &centred(format!("{}°", h.temp_f)), style);
+        pen.put(
+            x,
+            y,
+            &centred(format!("{}°", pen.units.temp(h.temp_f))),
+            style,
+        );
     }
     y += 1;
 
@@ -1966,7 +2014,7 @@ fn paint_hours(pen: &mut Pen, report: &Report) {
         pen.put(
             x + 1,
             7,
-            &centred(format!("{}°", hour.temp_f)),
+            &centred(format!("{}°", pen.units.temp(hour.temp_f))),
             on.fg(rgb(gfx::temp_colour(hour.temp_f)))
                 .add_modifier(Modifier::BOLD),
         );
@@ -1990,7 +2038,11 @@ fn paint_wind(pen: &mut Pen, report: &Report) {
     pen.put(
         x,
         y,
-        &format!("{} mph", now.wind_mph),
+        &format!(
+            "{} {}",
+            pen.units.speed(now.wind_mph),
+            pen.units.speed_unit()
+        ),
         on.add_modifier(Modifier::BOLD),
     );
     pen.put(x, y + 1, weather::wind_word(now.wind_mph), on);
@@ -2000,7 +2052,7 @@ fn paint_wind(pen: &mut Pen, report: &Report) {
     // a big arrow where there is room, a small one in a narrow tile
     let size: u16 = if w >= 22 { 12 } else { 8 };
     if let Some(mb) = now.more.pressure_mb {
-        let line = format!("Pressure {} inHg", weather::pressure_inhg(mb));
+        let line = format!("Pressure {}", pen.units.pressure(mb));
         // the big arrow reaches down to this row
         let room = if size == 12 {
             w.saturating_sub(size + 1)
@@ -2042,9 +2094,10 @@ fn paint_humidity(pen: &mut Pen, report: &Report) {
     );
     pen.put(x, y + 1, weather::humidity_word(now.humidity), on);
     let dew = weather::dewpoint_f(now.temp_f, now.humidity);
-    pen.put(x, y + 3, &format!("Dewpoint {dew}°F"), on);
+    let dew = format!("Dewpoint {}°{}", pen.units.temp(dew), pen.units.letter());
+    pen.put(x, y + 3, &dew, on);
     if let Some(miles) = now.more.visibility_mi {
-        let line = format!("Visibility {miles} mi");
+        let line = format!("Visibility {}", pen.units.distance(miles));
         if line.len() + 4 <= w as usize {
             pen.put(x, y + 4, &line, on);
         }
@@ -2127,7 +2180,11 @@ fn paint_ahead(pen: &mut Pen, report: &Report) {
         pen.put(
             12,
             y,
-            &format!("{}° / {}°", day.max_f, day.min_f),
+            &format!(
+                "{}° / {}°",
+                pen.units.temp(day.max_f),
+                pen.units.temp(day.min_f)
+            ),
             base.fg(rgb(gfx::temp_colour(day.max_f))),
         );
         y += 1;
@@ -2136,7 +2193,7 @@ fn paint_ahead(pen: &mut Pen, report: &Report) {
             pen.put(
                 7,
                 y,
-                &format!("{:>3}°", hour.temp_f),
+                &format!("{:>3}°", pen.units.temp(hour.temp_f)),
                 base.fg(rgb(gfx::temp_colour(hour.temp_f))),
             );
             pen.put(13, y, &format!("{:>3}%", hour.rain_pct), base.fg(rgb(RAIN)));
@@ -2186,7 +2243,11 @@ fn paint_day_card(pen: &mut Pen, report: &Report, index: usize) {
     pen.put(
         tx,
         top + 2,
-        &fit(format!("{}° / {}°", day.max_f, day.min_f)),
+        &fit(format!(
+            "{}° / {}°",
+            pen.units.temp(day.max_f),
+            pen.units.temp(day.min_f)
+        )),
         on_card.fg(rgb(gfx::temp_colour(day.max_f))),
     );
     pen.put(
@@ -2219,7 +2280,11 @@ fn paint_day_lines(pen: &mut Pen, report: &Report) {
         pen.put(
             13,
             y,
-            &format!("{}° / {}°", day.max_f, day.min_f),
+            &format!(
+                "{}° / {}°",
+                pen.units.temp(day.max_f),
+                pen.units.temp(day.min_f)
+            ),
             base.fg(rgb(gfx::temp_colour(day.max_f))),
         );
         pen.put(
