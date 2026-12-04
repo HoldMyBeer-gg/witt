@@ -4,6 +4,7 @@ pub mod gfx;
 pub mod map;
 pub mod nws;
 pub mod radar;
+pub mod settings;
 pub mod sun;
 pub mod ui;
 pub mod ukradar;

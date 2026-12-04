@@ -35,10 +35,12 @@ address. `curl` must be installed; the app uses it to fetch forecasts.
 | Ctrl+S | Save the place on screen, or unsave it. A saved place wears a ★ |
 | Ctrl+F | List the saved places: Enter goes to one, Del drops it, Esc closes |
 | Alt+1 to Alt+9 | Go straight to that saved place |
-| Ctrl+U | Switch between Fahrenheit and Celsius (with mph and km/h, inHg and hPa, miles and km) |
+| Ctrl+U | Go round the units: Fahrenheit with mph, British (Celsius with mph), metric (Celsius with km/h) |
 | Ctrl+Q | Quit |
 
-`--still` starts with the motion off, and `--metric` starts in Celsius. The forecast refreshes by itself every
+`--still` starts with the motion off. The units you choose with Ctrl+U are
+remembered for next time, in a file named `units` beside the saved places;
+`--metric`, `--uk` and `--fahrenheit` choose them for one run. The forecast refreshes by itself every
 fifteen minutes, and the old one stays on screen until the new one arrives.
 
 Saved places are kept in a plain text file, one place to a line, that you

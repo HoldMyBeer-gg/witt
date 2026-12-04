@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -437,6 +437,20 @@ const FLASH_FOR: Duration = Duration::from_millis(2500);
 /// A word of confirmation and when it was said. Shared with the view.
 type Flash = Arc<std::sync::Mutex<Option<(String, Instant)>>>;
 
+/// The units a shared switch stands at.
+fn units_at(place: &AtomicU8) -> weather::Units {
+    let all = weather::Units::ALL;
+    all[place.load(Ordering::Relaxed) as usize % all.len()]
+}
+
+/// Where these units stand in the round.
+fn units_place(units: weather::Units) -> u8 {
+    weather::Units::ALL
+        .iter()
+        .position(|u| *u == units)
+        .unwrap_or(0) as u8
+}
+
 /// What the list of saved places was closed with: a place to go to, or
 /// nothing.
 struct Chosen(Option<String>);
@@ -561,8 +575,11 @@ pub struct WeatherScreen {
     fetcher: RefCell<Fetcher>,
     /// Whether rain and snow fall. Shared with the view.
     motion: Arc<AtomicBool>,
-    /// Celsius and kilometres when set; Fahrenheit and miles when not.
-    metric: Arc<AtomicBool>,
+    /// Which units the figures are in: a place in `Units::ALL`. Shared
+    /// with the view.
+    units: Arc<AtomicU8>,
+    /// Where the units are kept between runs, if anywhere.
+    units_file: RefCell<Option<PathBuf>>,
     /// A word about the last refresh, shown beside the source.
     note: Arc<Reactive<String>>,
     refresh_every: Cell<Duration>,
@@ -603,7 +620,8 @@ impl WeatherScreen {
             fetch_on_mount: Cell::new(true),
             fetcher: RefCell::new(Arc::new(weather::fetch)),
             motion: Arc::new(AtomicBool::new(true)),
-            metric: Arc::new(AtomicBool::new(false)),
+            units: Arc::new(AtomicU8::new(0)),
+            units_file: RefCell::new(None),
             note: Arc::new(Reactive::new(String::new())),
             refresh_every: Cell::new(REFRESH_EVERY),
             refresh_timer: Cell::new(None),
@@ -757,11 +775,33 @@ impl WeatherScreen {
     }
 
     /// Start with falling rain and snow on or off. Ctrl+T flips it.
-    /// Starts in these units. Ctrl+U switches.
+    /// Starts in these units. Ctrl+U goes round them.
     pub fn with_units(self, units: weather::Units) -> Self {
-        self.metric
-            .store(units == weather::Units::Metric, Ordering::Relaxed);
+        self.units.store(units_place(units), Ordering::Relaxed);
         self
+    }
+
+    /// Keeps the units chosen with Ctrl+U in this file.
+    pub fn with_units_file(self, file: Option<PathBuf>) -> Self {
+        *self.units_file.borrow_mut() = file;
+        self
+    }
+
+    /// Ctrl+U: the next units, said on the banner and kept for next time.
+    fn next_units(&self) {
+        let units = units_at(&self.units).next();
+        self.units.store(units_place(units), Ordering::Relaxed);
+        let kept = match self.units_file.borrow().as_ref() {
+            Some(file) => crate::settings::keep_units(file, units),
+            None => Ok(()),
+        };
+        let said = match kept {
+            Ok(()) => units.said().to_string(),
+            Err(why) => format!("{}, {why}", units.said()),
+        };
+        if let Ok(mut flash) = self.flash.lock() {
+            *flash = Some((said, Instant::now()));
+        }
     }
 
     pub fn with_motion(self, on: bool) -> Self {
@@ -827,7 +867,7 @@ impl Widget for WeatherScreen {
         let shared = Shared {
             status: self.status.clone(),
             motion: self.motion.clone(),
-            metric: self.metric.clone(),
+            units: self.units.clone(),
             note: self.note.clone(),
             radar: self.radar.clone(),
             radar_loop: self.radar_loop.clone(),
@@ -928,9 +968,7 @@ impl Widget for WeatherScreen {
             "motion" => {
                 self.motion.fetch_xor(true, Ordering::Relaxed);
             }
-            "units" => {
-                self.metric.fetch_xor(true, Ordering::Relaxed);
-            }
+            "units" => self.next_units(),
             "view" => {
                 if let Some(id) = self.own_id.get() {
                     ctx.toggle_class(id, "compact");
@@ -1067,8 +1105,8 @@ impl Widget for WeatherScreen {
 struct Shared {
     status: Arc<Reactive<Status>>,
     motion: Arc<AtomicBool>,
-    /// Celsius and kilometres when set; Fahrenheit and miles when not.
-    metric: Arc<AtomicBool>,
+    /// Which units the figures are in: a place in `Units::ALL`.
+    units: Arc<AtomicU8>,
     note: Arc<Reactive<String>>,
     radar: Arc<Reactive<RadarStatus>>,
     radar_loop: Arc<AtomicBool>,
@@ -1113,7 +1151,7 @@ impl Widget for Group {
                     status: self.shared.status.clone(),
                     own_id: Cell::new(None),
                     motion: self.shared.motion.clone(),
-                    metric: self.shared.metric.clone(),
+                    units: self.shared.units.clone(),
                     note: self.shared.note.clone(),
                     born: Instant::now(),
                     pictures: (0..PICTURES).map(|_| Picture::new()).collect(),
@@ -1215,8 +1253,8 @@ struct Panel {
     status: Arc<Reactive<Status>>,
     own_id: Cell<Option<WidgetId>>,
     motion: Arc<AtomicBool>,
-    /// Celsius and kilometres when set; Fahrenheit and miles when not.
-    metric: Arc<AtomicBool>,
+    /// Which units the figures are in: a place in `Units::ALL`.
+    units: Arc<AtomicU8>,
     note: Arc<Reactive<String>>,
     /// Zero on the animation clock.
     born: Instant,
@@ -1329,11 +1367,7 @@ impl Widget for Panel {
             ctx,
             pictures: &self.pictures,
             scale: pixel_scale(ctx),
-            units: if self.metric.load(Ordering::Relaxed) {
-                weather::Units::Metric
-            } else {
-                weather::Units::Imperial
-            },
+            units: units_at(&self.units),
         };
         if matches!(self.part, Part::Radar | Part::RadarFull) {
             let full = self.part == Part::RadarFull;

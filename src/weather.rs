@@ -351,55 +351,104 @@ pub enum Units {
     /// Fahrenheit, miles an hour, inches of mercury, miles.
     #[default]
     Imperial,
+    /// As in Britain: Celsius and hectopascals, with miles kept.
+    Uk,
     /// Celsius, kilometres an hour, hectopascals, kilometres.
     Metric,
 }
 
 impl Units {
+    /// Every kind, in the order Ctrl+U goes round them.
+    pub const ALL: [Units; 3] = [Units::Imperial, Units::Uk, Units::Metric];
+
+    /// The kind after this one, round to the first again.
+    pub fn next(self) -> Units {
+        let at = Units::ALL.iter().position(|u| *u == self).unwrap_or(0);
+        Units::ALL[(at + 1) % Units::ALL.len()]
+    }
+
+    /// The word this kind is kept under in a file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Units::Imperial => "us",
+            Units::Uk => "uk",
+            Units::Metric => "metric",
+        }
+    }
+
+    /// The kind a kept word stands for.
+    pub fn named(word: &str) -> Option<Units> {
+        let word = word.trim().to_lowercase();
+        Units::ALL.into_iter().find(|u| u.name() == word)
+    }
+
+    /// What to tell someone who has just switched to this kind.
+    pub fn said(self) -> &'static str {
+        match self {
+            Units::Imperial => "Fahrenheit, mph",
+            Units::Uk => "Celsius, mph",
+            Units::Metric => "Celsius, km/h",
+        }
+    }
+
+    fn celsius(self) -> bool {
+        self != Units::Imperial
+    }
+
+    fn kilometres(self) -> bool {
+        self == Units::Metric
+    }
+
     /// A temperature kept in Fahrenheit, in these units.
     pub fn temp(self, f: i32) -> i32 {
-        match self {
-            Units::Imperial => f,
-            Units::Metric => ((f - 32) as f32 / 1.8).round() as i32,
+        if self.celsius() {
+            ((f - 32) as f32 / 1.8).round() as i32
+        } else {
+            f
         }
     }
 
     /// The letter after the degree sign.
     pub fn letter(self) -> char {
-        match self {
-            Units::Imperial => 'F',
-            Units::Metric => 'C',
+        if self.celsius() {
+            'C'
+        } else {
+            'F'
         }
     }
 
     /// A wind kept in miles an hour, in these units.
     pub fn speed(self, mph: u32) -> u32 {
-        match self {
-            Units::Imperial => mph,
-            Units::Metric => (mph as f32 * 1.609_344).round() as u32,
+        if self.kilometres() {
+            (mph as f32 * 1.609_344).round() as u32
+        } else {
+            mph
         }
     }
 
     pub fn speed_unit(self) -> &'static str {
-        match self {
-            Units::Imperial => "mph",
-            Units::Metric => "km/h",
+        if self.kilometres() {
+            "km/h"
+        } else {
+            "mph"
         }
     }
 
     /// A pressure kept in millibars, with its unit.
     pub fn pressure(self, mb: u32) -> String {
-        match self {
-            Units::Imperial => format!("{} inHg", pressure_inhg(mb)),
-            Units::Metric => format!("{mb} hPa"),
+        if self.celsius() {
+            format!("{mb} hPa")
+        } else {
+            format!("{} inHg", pressure_inhg(mb))
         }
     }
 
     /// A distance kept in miles, with its unit.
     pub fn distance(self, miles: u32) -> String {
-        match self {
-            Units::Imperial => format!("{miles} mi"),
-            Units::Metric => format!("{} km", (miles as f32 * 1.609_344).round() as u32),
+        if self.kilometres() {
+            format!("{} km", (miles as f32 * 1.609_344).round() as u32)
+        } else {
+            format!("{miles} mi")
         }
     }
 }
@@ -949,5 +998,29 @@ mod tests {
             (f.distance(6), c.distance(6)),
             ("6 mi".into(), "10 km".into())
         );
+    }
+
+    #[test]
+    fn british_units_are_celsius_with_miles() {
+        let uk = Units::Uk;
+        assert_eq!((uk.temp(48), uk.letter()), (9, 'C'));
+        assert_eq!((uk.speed(19), uk.speed_unit()), (19, "mph"));
+        assert_eq!(uk.pressure(1018), "1018 hPa");
+        assert_eq!(uk.distance(6), "6 mi");
+    }
+
+    #[test]
+    fn the_units_go_round_and_have_names() {
+        assert_eq!(Units::Imperial.next(), Units::Uk);
+        assert_eq!(Units::Uk.next(), Units::Metric);
+        assert_eq!(Units::Metric.next(), Units::Imperial);
+        for units in [Units::Imperial, Units::Uk, Units::Metric] {
+            assert_eq!(Units::named(units.name()), Some(units));
+        }
+        assert_eq!(Units::named(" UK\n"), Some(Units::Uk));
+        assert_eq!(Units::named("furlongs"), None);
+        assert_eq!(Units::Imperial.said(), "Fahrenheit, mph");
+        assert_eq!(Units::Uk.said(), "Celsius, mph");
+        assert_eq!(Units::Metric.said(), "Celsius, km/h");
     }
 }

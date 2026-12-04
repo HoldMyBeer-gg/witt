@@ -1889,7 +1889,7 @@ async fn ctrl_q_quits_with_the_saved_places_open() {
 }
 
 #[tokio::test]
-async fn ctrl_u_switches_every_figure_to_metric_and_back() {
+async fn ctrl_u_goes_round_fahrenheit_british_and_metric() {
     local(async {
         let file = places_file("units", "");
         let (mut app, _) = saving_app(&file);
@@ -1897,20 +1897,55 @@ async fn ctrl_u_switches_every_figure_to_metric_and_back() {
         let before = screen_text(&app);
         assert!(before.contains("feels 48°F"), "{before}");
         assert!(before.contains("19 mph"), "{before}");
+
+        // British: Celsius, and the miles stay
         ctrl(&mut app, 'u').await;
         let text = wait_for(&mut app, "feels 9°C").await;
-        for want in ["31 km/h", "Dewpoint 8°C", "Visibility 16 km"] {
+        for want in ["19 mph", "Dewpoint 8°C", "Visibility 10 mi", "Celsius, mph"] {
             assert!(text.contains(want), "no {want} in:\n{text}");
         }
-        // the pressure line is only drawn where the wind tile has room
-        assert_eq!(text.contains("hPa"), before.contains("inHg"), "{text}");
+        assert!(!text.contains("°F") && !text.contains("km"), "{text}");
+
+        // metric: everything
+        ctrl(&mut app, 'u').await;
+        let text = wait_for(&mut app, "31 km/h").await;
+        for want in ["feels 9°C", "Visibility 16 km", "Celsius, km/h"] {
+            assert!(text.contains(want), "no {want} in:\n{text}");
+        }
         for gone in ["°F", "mph", "inHg", " mi "] {
             assert!(!text.contains(gone), "still {gone} in:\n{text}");
         }
-        // the hour cards and the days follow: 53 at most that day is 12
+        // the pressure line is only drawn where the wind tile has room
+        assert_eq!(text.contains("hPa"), before.contains("inHg"), "{text}");
+        // the hour cards and the days follow
         assert!(!text.contains("53°"), "{text}");
+
         ctrl(&mut app, 'u').await;
-        wait_for(&mut app, "feels 48°F").await;
+        let text = wait_for(&mut app, "feels 48°F").await;
+        assert!(text.contains("Fahrenheit, mph"), "{text}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_units_chosen_are_kept_in_a_file() {
+    local(async {
+        let file = std::env::temp_dir().join(format!("witt-units-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let report = weather::parse(SEATTLE).unwrap();
+        let kept = file.clone();
+        let mut app = TestApp::new_styled(140, 52, CSS, move || {
+            Box::new(
+                WeatherScreen::with_status("Seattle", Status::Ready(report))
+                    .with_fetcher(offline())
+                    .with_units_file(Some(kept.clone())),
+            )
+        });
+        ctrl(&mut app, 'u').await;
+        wait_for(&mut app, "feels 9°C").await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "uk");
+        assert_eq!(witt::settings::units(&file), Some(weather::Units::Uk));
+        let _ = std::fs::remove_file(&file);
     })
     .await;
 }
