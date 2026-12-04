@@ -1,12 +1,53 @@
 //! Saved places: a short list the user keeps, in a plain text file of
-//! one place to a line that can be edited by hand.
+//! one place to a line that can be edited by hand. A line is a name, or
+//! `name = what was typed to find it`.
 
 use std::path::{Path, PathBuf};
+
+/// One saved place: the name it goes by, and what to ask the forecast
+/// for to find it again. A place found by zip code keeps its zip, since
+/// its name alone may find somewhere else.
+#[derive(Debug, Clone, PartialEq)]
+struct Place {
+    name: String,
+    ask: String,
+}
+
+impl Place {
+    /// A line of the file: `name`, or `name = what to ask for`.
+    fn parse(line: &str) -> Option<Self> {
+        let (name, ask) = match line.split_once('=') {
+            Some((name, ask)) => (tidy(name), tidy(ask)),
+            None => (tidy(line), String::new()),
+        };
+        if name.is_empty() || name.starts_with('#') {
+            return None;
+        }
+        Some(Self::found_by(name, &ask))
+    }
+
+    /// `name`, found by asking for `ask`. Nothing asked, or the name
+    /// itself in other capitals, is the name.
+    fn found_by(name: String, ask: &str) -> Self {
+        let ask = match key(ask) == key(&name) || tidy(ask).is_empty() {
+            true => name.clone(),
+            false => tidy(ask),
+        };
+        Self { name, ask }
+    }
+
+    fn line(&self) -> String {
+        match self.ask == self.name {
+            true => format!("{}\n", self.name),
+            false => format!("{} = {}\n", self.name, self.ask),
+        }
+    }
+}
 
 /// The places saved, in the order they were saved.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Favorites {
-    places: Vec<String>,
+    places: Vec<Place>,
 }
 
 impl Favorites {
@@ -14,9 +55,8 @@ impl Favorites {
     /// skipped, and a place written twice is kept once.
     pub fn parse(text: &str) -> Self {
         let mut favorites = Self::default();
-        for line in text.lines() {
-            let place = tidy(line);
-            if !place.is_empty() && !place.starts_with('#') && !favorites.contains(&place) {
+        for place in text.lines().filter_map(Place::parse) {
+            if !favorites.contains(&place.name) {
                 favorites.places.push(place);
             }
         }
@@ -25,41 +65,56 @@ impl Favorites {
 
     /// The text of the file.
     pub fn to_text(&self) -> String {
-        self.places
-            .iter()
-            .map(|place| format!("{place}\n"))
-            .collect()
+        self.places.iter().map(Place::line).collect()
     }
 
-    pub fn places(&self) -> &[String] {
-        &self.places
+    /// The names of the places, in order.
+    pub fn names(&self) -> Vec<String> {
+        self.places.iter().map(|p| p.name.clone()).collect()
+    }
+
+    /// What to ask the forecast for to get the place at `index`.
+    pub fn asks(&self, index: usize) -> Option<&str> {
+        self.places.get(index).map(|p| p.ask.as_str())
+    }
+
+    /// What to ask the forecast for to get the place named `name`.
+    pub fn asks_for(&self, name: &str) -> Option<&str> {
+        let want = key(name);
+        let place = self.places.iter().find(|have| key(&have.name) == want);
+        place.map(|p| p.ask.as_str())
     }
 
     /// True when `place` is saved, whatever its capitals and spacing.
     pub fn contains(&self, place: &str) -> bool {
-        let want = key(place);
-        self.places.iter().any(|have| key(have) == want)
+        self.asks_for(place).is_some()
     }
 
     /// Save `place`, or drop it if it is saved. True when it is saved
     /// afterwards. An empty place is never saved.
     pub fn toggle(&mut self, place: &str) -> bool {
-        let place = tidy(place);
-        if place.is_empty() {
+        self.toggle_asked(place, "")
+    }
+
+    /// Save the place named `name` that was found by asking for `ask`,
+    /// or drop it if it is saved. True when it is saved afterwards.
+    pub fn toggle_asked(&mut self, name: &str, ask: &str) -> bool {
+        let name = tidy(name);
+        if name.is_empty() {
             return false;
         }
-        if self.contains(&place) {
-            self.remove(&place);
+        if self.contains(&name) {
+            self.remove(&name);
             return false;
         }
-        self.places.push(place);
+        self.places.push(Place::found_by(name, ask));
         true
     }
 
     /// Drop `place` if it is saved.
     pub fn remove(&mut self, place: &str) {
         let gone = key(place);
-        self.places.retain(|have| key(have) != gone);
+        self.places.retain(|have| key(&have.name) != gone);
     }
 }
 
@@ -123,14 +178,14 @@ mod tests {
         let text = "# my places\nSeattle, Washington\n\n  Bismarck, North Dakota  \n90210\nseattle,  washington\n";
         let favorites = Favorites::parse(text);
         assert_eq!(
-            favorites.places(),
+            favorites.names(),
             ["Seattle, Washington", "Bismarck, North Dakota", "90210"]
         );
         assert_eq!(
             favorites.to_text(),
             "Seattle, Washington\nBismarck, North Dakota\n90210\n"
         );
-        assert_eq!(Favorites::parse("").places().len(), 0);
+        assert_eq!(Favorites::parse("").names().len(), 0);
         assert_eq!(Favorites::default().to_text(), "");
     }
 
@@ -139,22 +194,52 @@ mod tests {
         let mut favorites = Favorites::default();
         assert!(favorites.toggle("Seattle, Washington"));
         assert!(favorites.toggle("  Juneau, Alaska "));
-        assert_eq!(
-            favorites.places(),
-            ["Seattle, Washington", "Juneau, Alaska"]
-        );
+        assert_eq!(favorites.names(), ["Seattle, Washington", "Juneau, Alaska"]);
         assert!(favorites.contains("seattle, washington"));
         assert!(favorites.contains(" Juneau,  Alaska"));
         assert!(!favorites.contains("Tacoma, Washington"));
         // again takes it off
         assert!(!favorites.toggle("SEATTLE, WASHINGTON"));
-        assert_eq!(favorites.places(), ["Juneau, Alaska"]);
+        assert_eq!(favorites.names(), ["Juneau, Alaska"]);
         // nothing is not a place
         assert!(!favorites.toggle("   "));
-        assert_eq!(favorites.places().len(), 1);
+        assert_eq!(favorites.names().len(), 1);
         favorites.remove("juneau, alaska");
         favorites.remove("never saved");
-        assert_eq!(favorites.places().len(), 0);
+        assert_eq!(favorites.names().len(), 0);
+    }
+
+    #[test]
+    fn a_place_keeps_what_was_typed_to_find_it() {
+        let mut favorites = Favorites::default();
+        // found by zip: the name is shown, the zip is what is asked again
+        assert!(favorites.toggle_asked("Beverly Hills, California", " 90210 "));
+        // typed as it is named: nothing more to keep
+        assert!(favorites.toggle_asked("Juneau, Alaska", "juneau,  alaska"));
+        assert_eq!(
+            favorites.names(),
+            ["Beverly Hills, California", "Juneau, Alaska"]
+        );
+        assert_eq!(favorites.asks(0), Some("90210"));
+        assert_eq!(favorites.asks(1), Some("Juneau, Alaska"));
+        assert_eq!(favorites.asks(2), None);
+        assert_eq!(
+            favorites.asks_for("beverly hills, california"),
+            Some("90210")
+        );
+        assert_eq!(favorites.asks_for("Tacoma, Washington"), None);
+        let text = favorites.to_text();
+        assert_eq!(text, "Beverly Hills, California = 90210\nJuneau, Alaska\n");
+        assert_eq!(Favorites::parse(&text), favorites);
+        // a hand-written line is forgiven its spacing, and half a line is no place
+        let by_hand = Favorites::parse("Beverly Hills, California=90210\n = 90210\nTacoma =\n");
+        assert_eq!(by_hand.names(), ["Beverly Hills, California", "Tacoma"]);
+        assert_eq!(by_hand.asks(0), Some("90210"));
+        assert_eq!(by_hand.asks(1), Some("Tacoma"));
+        // it is one place whichever way it was found
+        assert!(favorites.contains("Beverly Hills, California"));
+        assert!(!favorites.toggle_asked("Beverly Hills, California", "Beverly Hills"));
+        assert_eq!(favorites.names(), ["Juneau, Alaska"]);
     }
 
     #[test]

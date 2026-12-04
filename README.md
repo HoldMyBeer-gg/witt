@@ -49,6 +49,11 @@ can edit by hand: `~/.config/witt/favorites` on Linux,
 `%APPDATA%\witt\favorites` on Windows. Set `WITT_FAVORITES` to keep it
 somewhere else.
 
+A place found by zip code is saved with its zip, so going back to it
+finds the same spot and not another town of that name. Its line reads
+`Beverly Hills, California = 90210`: the name shown, then what is looked
+up.
+
 ## Sizes
 
 The layout is one textual-rs stylesheet with `@media` rules, counted in

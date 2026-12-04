@@ -468,12 +468,12 @@ impl SavedPlaces {
     /// Take the place under the bar off the list.
     fn drop_place(&self, ctx: &AppContext) {
         let mut kept = self.favorites.get_untracked();
-        let Some(gone) = kept.places().get(self.at.get()).cloned() else {
+        let Some(gone) = kept.names().get(self.at.get()).cloned() else {
             return;
         };
         kept.remove(&gone);
         self.at
-            .set(self.at.get().min(kept.places().len().saturating_sub(1)));
+            .set(self.at.get().min(kept.names().len().saturating_sub(1)));
         if let Some(file) = &self.file {
             let _ = favorites::save(file, &kept);
         }
@@ -498,7 +498,7 @@ impl Widget for SavedPlaces {
     }
 
     fn compose(&self) -> Vec<Box<dyn Widget>> {
-        let places = self.favorites.get_untracked().places().to_vec();
+        let places = self.favorites.get_untracked().names();
         let mut inside: Vec<Box<dyn Widget>> = vec![Box::new(Label::new("Saved places"))];
         if places.is_empty() {
             inside.push(Box::new(Label::new("Nothing saved yet.")));
@@ -514,7 +514,10 @@ impl Widget for SavedPlaces {
 
     fn on_event(&self, event: &dyn std::any::Any, ctx: &AppContext) -> EventPropagation {
         if let Some(picked) = event.downcast_ref::<Selected>() {
-            ctx.pop_screen_with(Chosen(Some(picked.value.clone())));
+            // the list shows names; what goes back is what finds the place
+            let kept = self.favorites.get_untracked();
+            let ask = kept.asks_for(&picked.value).unwrap_or(&picked.value);
+            ctx.pop_screen_with(Chosen(Some(ask.to_string())));
             return EventPropagation::Stop;
         }
         if let Some(moved) = event.downcast_ref::<Highlighted>() {
@@ -662,7 +665,10 @@ impl WeatherScreen {
             return;
         };
         let mut kept = self.favorites.get_untracked();
-        let said = match kept.toggle(&report.place) {
+        // what was typed to find it is kept too: a zip finds the same spot
+        // again, where the name it came back with may not
+        let typed = self.place.borrow().clone();
+        let said = match kept.toggle_asked(&report.place, &typed) {
             true => format!("Saved {}", report.place),
             false => format!("Removed {}", report.place),
         };
@@ -987,13 +993,10 @@ impl Widget for WeatherScreen {
                 let nth = action
                     .strip_prefix("saved_")
                     .and_then(|n| n.parse::<usize>().ok());
-                let place = nth.and_then(|n| {
-                    self.favorites
-                        .get_untracked()
-                        .places()
-                        .get(n.wrapping_sub(1))
-                        .cloned()
-                });
+                let kept = self.favorites.get_untracked();
+                let place = nth
+                    .and_then(|n| kept.asks(n.wrapping_sub(1)))
+                    .map(str::to_string);
                 if let Some(place) = place {
                     self.go(&place, ctx);
                 }

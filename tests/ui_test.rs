@@ -1619,6 +1619,15 @@ fn places_file(name: &str, text: &str) -> std::path::PathBuf {
 /// Seattle on screen, saved places in `file`, and a record of every
 /// place a forecast is asked for.
 fn saving_app(file: &std::path::Path) -> (TestApp, Arc<std::sync::Mutex<Vec<String>>>) {
+    saving_app_found_by(file, "Seattle, Washington")
+}
+
+/// The same, with Seattle found by typing `typed`. Whatever is asked
+/// for next comes back named Seattle too.
+fn saving_app_found_by(
+    file: &std::path::Path,
+    typed: &'static str,
+) -> (TestApp, Arc<std::sync::Mutex<Vec<String>>>) {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = asked.clone();
     let file = file.to_path_buf();
@@ -1626,11 +1635,14 @@ fn saving_app(file: &std::path::Path) -> (TestApp, Arc<std::sync::Mutex<Vec<Stri
     let app = TestApp::new_styled(140, 52, CSS, move || {
         let (log, answer) = (log.clone(), report.clone());
         Box::new(
-            WeatherScreen::with_status("Seattle", Status::Ready(report.clone()))
+            WeatherScreen::with_status(typed, Status::Ready(report.clone()))
                 .with_fetcher(Arc::new(move |place: &str| {
                     log.lock().unwrap().push(place.to_string());
                     let mut answer = answer.clone();
-                    answer.place = place.to_string();
+                    // a zip comes back as the town it is in
+                    if !place.chars().all(|c| c.is_ascii_digit()) {
+                        answer.place = place.to_string();
+                    }
                     Ok(answer)
                 }))
                 .with_favorites_file(Some(file.clone())),
@@ -1663,6 +1675,47 @@ async fn ctrl_s_saves_the_place_on_screen_and_stars_it() {
             .await;
         assert!(gone, "{}", screen_text(&app));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_place_found_by_zip_is_saved_with_its_zip() {
+    local(async {
+        let file = places_file("zip", "Tacoma, Washington\n");
+        let (mut app, asked) = saving_app_found_by(&file, "98101");
+        app.pilot().settle().await;
+        ctrl(&mut app, 's').await;
+        wait_for(&mut app, "Seattle, Washington ★").await;
+        // the name to read, and the zip to ask for again
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "Tacoma, Washington\nSeattle, Washington = 98101\n"
+        );
+        // the list shows the name alone
+        ctrl(&mut app, 'f').await;
+        wait_for(&mut app, "Saved places").await;
+        let text = screen_text(&app);
+        assert!(!text.contains("98101"), "{text}");
+        // and choosing it asks for the zip
+        app.pilot().press(KeyCode::Down).await;
+        app.pilot().press(KeyCode::Enter).await;
+        let went = app
+            .pilot()
+            .settle_until(
+                |_| !asked.lock().unwrap().is_empty(),
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+        assert!(went, "{}", screen_text(&app));
+        // so does its number
+        app.pilot()
+            .press_with_modifiers(KeyCode::Char('2'), KeyModifiers::ALT)
+            .await;
+        app.pilot().settle().await;
+        assert_eq!(*asked.lock().unwrap(), ["98101", "98101"]);
+        // found by zip again, it is still the saved place
+        wait_for(&mut app, "Seattle, Washington ★").await;
     })
     .await;
 }
