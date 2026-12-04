@@ -1,6 +1,6 @@
 [package]
 name = "witt"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 description = "Weather in the terminal: a pixel-art forecast dashboard built on textual-rs"
 license = "MIT"
@@ -12,7 +12,7 @@ keywords = ["weather", "tui", "terminal", "forecast", "textual"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-textual-rs = { version = "0.10.6", features = ["images"] }
+textual-rs = { version = "0.10.7", features = ["images"] }
 ratatui = { version = "0.30.0", features = ["crossterm_0_29"] }
 crossterm = "0.29.0"
 tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }

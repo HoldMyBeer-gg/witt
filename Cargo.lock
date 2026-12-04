@@ -2541,9 +2541,9 @@ dependencies = [
 
 [[package]]
 name = "textual-rs"
-version = "0.10.6"
+version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee844bf0de50b4fe214727eb03dca26b957396429485aaf7e7f8dcf6fddc1735"
+checksum = "d63392ab12ce616038ea164de729b765b212d9bc5097aba3297ad046ee5de972"
 dependencies = [
  "any_spawner",
  "anyhow",
@@ -2570,9 +2570,9 @@ dependencies = [
 
 [[package]]
 name = "textual-rs-macros"
-version = "0.10.6"
+version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe79da589a33e609d4b78beae32b07f47be16e95661bdfaba042ff508fa06d54"
+checksum = "dfcd4867ad29ce89e19a415fe3f28bafb8f2380bc3fa17c26decadcbfd63d5eb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3194,7 +3194,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "witt"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "crossterm",
