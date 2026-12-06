@@ -29,6 +29,19 @@ to install. A proxy named in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` is
 used, and `NO_PROXY` is honoured. Certificates are checked against the
 Mozilla root list built into the program, not the system's list.
 
+Building it compiles some C, for the TLS library, so a C compiler and the
+C library's headers are needed. SteamOS on a Steam Deck has the compiler
+but not the headers. With Homebrew installed, its headers will do:
+
+```sh
+brew install glibc linux-headers
+export CC=/usr/bin/gcc
+export CFLAGS="-isystem $(brew --prefix glibc)/include -isystem $(brew --prefix linux-headers)/include"
+cargo install witt
+```
+
+Without Homebrew, build in a container (distrobox comes with SteamOS).
+
 | Key | What it does |
 |-----|--------------|
 | Enter | Load the place typed in the box |
