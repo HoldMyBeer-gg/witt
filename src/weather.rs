@@ -534,51 +534,77 @@ impl Day {
     }
 }
 
-/// Fetch and parse the forecast. Blocks; call it off the UI thread.
-///
-/// Uses the system `curl`, so the build needs no TLS library.
+/// The name of the first source asked for a forecast.
 pub const WTTR: &str = "wttr.in";
 
-/// One line saying why a download failed, from what curl printed.
-pub fn brief(curl_stderr: &str) -> String {
-    let line = curl_stderr.lines().next().unwrap_or("").trim();
-    let line = match line.split_once(") ") {
-        Some((head, rest)) if head.starts_with("curl: (") => rest,
-        _ => line,
+/// How long a download may take from start to finish, and how much of
+/// it is read. A server that goes on longer or sends more has failed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Bounds {
+    seconds: u64,
+    bytes: u64,
+}
+
+const MB: u64 = 1024 * 1024;
+
+/// A forecast, a place lookup, a list of radar files.
+const PAGE: Bounds = Bounds {
+    seconds: 20,
+    bytes: 8 * MB,
+};
+
+/// A radar file. A scan of heavy weather is over 20 MB.
+const FILE: Bounds = Bounds {
+    seconds: 60,
+    bytes: 64 * MB,
+};
+
+/// What every download is held to: https and nothing else, and never
+/// on to another address that a server names. An error status comes
+/// back as an answer, so that `download` can keep its body when that
+/// is wanted.
+fn held() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .user_agent("witt/0.1")
+}
+
+/// The one client all downloads share, so that a connection to a server
+/// can be used again.
+fn client() -> &'static ureq::Agent {
+    static CLIENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| held().build().into())
+}
+
+/// One line saying why a download failed.
+fn brief(why: &ureq::Error, bounds: Bounds) -> String {
+    let said = match why {
+        ureq::Error::Timeout(_) => format!("took longer than {} seconds", bounds.seconds),
+        ureq::Error::BodyExceedsLimit(_) => match bounds.bytes % MB {
+            0 => format!("sent more than {} MB", bounds.bytes / MB),
+            _ => format!("sent more than {} bytes", bounds.bytes),
+        },
+        ureq::Error::Io(io) => io.to_string(),
+        other => other.to_string(),
     };
-    if let Some(status) = line.strip_prefix("The requested URL returned error: ") {
-        return format!("HTTP {status}");
-    }
-    if line.is_empty() {
-        "the download failed".to_string()
-    } else {
-        line.to_string()
-    }
-}
-
-/// What curl is run with to get `url`: one address, read as written
-/// (`-g`, so braces and brackets are not ranges of addresses), over
-/// https and nothing else, wherever the server sends it on.
-fn curl_args(url: &str, fail_on_error_status: bool) -> Vec<String> {
-    curl_args_within(url, fail_on_error_status, 20)
-}
-
-fn curl_args_within(url: &str, fail_on_error_status: bool, seconds: u32) -> Vec<String> {
-    let mut args: Vec<String> = ["-sS", "-g", "--proto", "=https", "--proto-redir", "=https"]
-        .iter()
-        .map(|a| a.to_string())
+    // this goes on screen, and part of it can come from a server
+    let line: String = said
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
         .collect();
-    args.extend(["-m".to_string(), seconds.to_string()]);
-    args.extend(["-A".to_string(), "witt/0.1".to_string()]);
-    if fail_on_error_status {
-        args.push("-f".to_string());
+    match line.trim() {
+        "" => "the download failed".to_string(),
+        line => line.to_string(),
     }
-    args.push(url.to_string());
-    args
 }
 
-/// Only an https address is ever handed to curl: not a file, not a
-/// switch, not another protocol.
+/// Only an https address is ever asked for: not a file, not another
+/// protocol, and nothing with a space or a line break in it.
 fn https_only(url: &str) -> Result<(), String> {
     match url.starts_with("https://") && !url.chars().any(|c| c.is_control() || c == ' ') {
         true => Ok(()),
@@ -586,40 +612,57 @@ fn https_only(url: &str) -> Result<(), String> {
     }
 }
 
-fn curl(url: &str, fail_on_error_status: bool) -> Result<String, String> {
-    https_only(url)?;
-    let out = std::process::Command::new("curl")
-        .args(curl_args(url, fail_on_error_status))
-        .output()
-        .map_err(|e| format!("could not run curl: {e}"))?;
-    if !out.status.success() {
-        return Err(brief(&String::from_utf8_lossy(&out.stderr)));
+/// Download what is at `url`, within `bounds`. An error status is a
+/// failure, and so is being sent elsewhere, unless `any_status` asks
+/// for the body whatever the status.
+fn download(
+    agent: &ureq::Agent,
+    url: &str,
+    bounds: Bounds,
+    any_status: bool,
+) -> Result<Vec<u8>, String> {
+    let mut answer = agent
+        .get(url)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(bounds.seconds)))
+        .build()
+        .call()
+        .map_err(|why| brief(&why, bounds))?;
+    let status = answer.status();
+    if !any_status && !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    answer
+        .body_mut()
+        .with_config()
+        .limit(bounds.bytes)
+        .read_to_vec()
+        .map_err(|why| brief(&why, bounds))
+}
+
+/// Download a page as text. Bytes that are not text are replaced.
+fn page(agent: &ureq::Agent, url: &str, any_status: bool) -> Result<String, String> {
+    let bytes = download(agent, url, PAGE, any_status)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Download a file as bytes. An error status is a failure.
 pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
     https_only(url)?;
-    let out = std::process::Command::new("curl")
-        .args(curl_args_within(url, true, 60))
-        .output()
-        .map_err(|e| format!("could not run curl: {e}"))?;
-    if !out.status.success() {
-        return Err(brief(&String::from_utf8_lossy(&out.stderr)));
-    }
-    Ok(out.stdout)
+    download(client(), url, FILE, false)
 }
 
 /// Download a page. An error status from the server is a failure.
 pub fn get(url: &str) -> Result<String, String> {
-    curl(url, true)
+    https_only(url)?;
+    page(client(), url, false)
 }
 
 /// Download a page, keeping the body even when the server answers with
 /// an error status, for services that explain themselves there.
 pub fn get_any(url: &str) -> Result<String, String> {
-    curl(url, false)
+    https_only(url)?;
+    page(client(), url, true)
 }
 
 fn fetch_wttr(place: &str) -> Result<Report, String> {
@@ -699,25 +742,202 @@ mod tests {
         assert_eq!(query_for("Coeur d'Alene"), "Coeur+d%27Alene");
     }
 
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// A server on this machine for one request. It sends `reply` and
+    /// hands back what it was asked.
+    fn answering(reply: impl Into<Vec<u8>>) -> (String, mpsc::Receiver<String>) {
+        let reply = reply.into();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        let (tell, asked) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let _ = tell.send(String::from_utf8_lossy(&head).into_owned());
+            let _ = stream.write_all(&reply);
+        });
+        (at, asked)
+    }
+
+    /// A whole answer: the status line, more header lines, the body.
+    fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// The client the app uses, but let onto this machine's plain http
+    /// and past any proxy, so a test can stand in for a server.
+    fn open() -> ureq::Agent {
+        held().https_only(false).proxy(None).build().into()
+    }
+
+    /// True if the server was never asked anything.
+    fn unasked(asked: &mpsc::Receiver<String>) -> bool {
+        asked.recv_timeout(Duration::from_millis(300)).is_err()
+    }
+
     #[test]
-    fn curl_is_held_to_one_https_address() {
-        let args = curl_args("https://wttr.in/x", true);
-        // no reading braces and brackets as ranges of addresses
-        assert!(args.iter().any(|a| a == "-g"), "{args:?}");
-        // and nothing but https, however the server redirects
-        let at = args.iter().position(|a| a == "--proto").unwrap();
-        assert_eq!(args[at + 1], "=https");
-        let at = args.iter().position(|a| a == "--proto-redir").unwrap();
-        assert_eq!(args[at + 1], "=https");
-        assert_eq!(args.last().unwrap(), "https://wttr.in/x");
-        assert!(args.iter().any(|a| a == "-f"));
-        assert!(!curl_args("https://wttr.in/x", false)
-            .iter()
-            .any(|a| a == "-f"));
-        // an address that is not https is never handed to curl
+    fn a_page_comes_back_as_it_was_sent() {
+        let (at, asked) = answering(reply("200 OK", "", "caf\u{e9} 12\u{b0}".as_bytes()));
+        let got = page(&open(), &format!("{at}/x?y=1"), false);
+        assert_eq!(got.as_deref(), Ok("caf\u{e9} 12\u{b0}"));
+        let head = asked.recv().unwrap();
+        assert!(head.starts_with("GET /x?y=1 HTTP/1.1\r\n"), "{head}");
+        // it says who is asking
+        assert!(
+            head.to_lowercase().contains("\r\nuser-agent: witt/0.1\r\n"),
+            "{head}"
+        );
+    }
+
+    #[test]
+    fn a_file_comes_back_byte_for_byte() {
+        let every: Vec<u8> = (0..=255u8).chain(0..=255).collect();
+        let (at, _asked) = answering(reply("200 OK", "", &every));
+        assert_eq!(download(&open(), &at, FILE, false), Ok(every));
+        // a page that is not clean text is still read, as before
+        let (at, _asked) = answering(reply("200 OK", "", b"f\xffo"));
+        assert_eq!(page(&open(), &at, false).as_deref(), Ok("f\u{fffd}o"));
+    }
+
+    #[test]
+    fn an_error_status_fails_unless_its_body_is_wanted() {
+        for status in ["404 Not Found", "500 Internal Server Error"] {
+            let code = &status[..3];
+            let (at, _asked) = answering(reply(status, "", b"{\"detail\":\"why\"}"));
+            assert_eq!(page(&open(), &at, false), Err(format!("HTTP {code}")));
+            let (at, _asked) = answering(reply(status, "", b"{\"detail\":\"why\"}"));
+            assert_eq!(
+                page(&open(), &at, true).as_deref(),
+                Ok("{\"detail\":\"why\"}")
+            );
+            let (at, _asked) = answering(reply(status, "", b"x"));
+            assert_eq!(
+                download(&open(), &at, FILE, false),
+                Err(format!("HTTP {code}"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_server_cannot_send_us_elsewhere() {
+        for status in [
+            "301 Moved Permanently",
+            "302 Found",
+            "307 Temporary Redirect",
+        ] {
+            let code = &status[..3];
+            let (other, other_asked) = answering(reply("200 OK", "", b"elsewhere"));
+            let moved = reply(status, &format!("Location: {other}/x\r\n"), b"moved");
+            let (at, _asked) = answering(moved.clone());
+            assert_eq!(page(&open(), &at, false), Err(format!("HTTP {code}")));
+            // the body can be had, but the other address is still not asked
+            let (at, _asked) = answering(moved);
+            assert_eq!(page(&open(), &at, true).as_deref(), Ok("moved"));
+            assert!(unasked(&other_asked), "{status} was followed");
+        }
+    }
+
+    #[test]
+    fn a_body_past_the_limit_is_refused() {
+        let small = Bounds {
+            seconds: 5,
+            bytes: 1000,
+        };
+        let big = vec![b'a'; 5000];
+        // with its length declared
+        let (at, _asked) = answering(reply("200 OK", "", &big));
+        let why = download(&open(), &at, small, false).unwrap_err();
+        assert_eq!(why, "sent more than 1000 bytes");
+        // and with no length, running until the server hangs up
+        let mut endless = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        endless.extend_from_slice(&big);
+        let (at, _asked) = answering(endless);
+        let why = download(&open(), &at, small, false).unwrap_err();
+        assert_eq!(why, "sent more than 1000 bytes");
+        // a body of exactly the limit is taken
+        let (at, _asked) = answering(reply("200 OK", "", &big[..1000]));
+        assert_eq!(
+            download(&open(), &at, small, false),
+            Ok(big[..1000].to_vec())
+        );
+    }
+
+    #[test]
+    fn a_server_that_says_nothing_is_given_up_on() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        let (done, wait) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let held_open = listener.accept();
+            let _ = wait.recv_timeout(Duration::from_secs(30));
+            drop(held_open);
+        });
+        let quick = Bounds {
+            seconds: 2,
+            bytes: 1000,
+        };
+        let began = Instant::now();
+        let why = download(&open(), &at, quick, false).unwrap_err();
+        assert_eq!(why, "took longer than 2 seconds");
+        assert!(
+            began.elapsed() < Duration::from_secs(6),
+            "{:?}",
+            began.elapsed()
+        );
+        drop(done);
+    }
+
+    #[test]
+    fn an_answer_that_is_not_http_is_a_failure() {
+        let (at, _asked) = answering(&b"\x00\xff\x1b[2J not http\r\n\r\n"[..]);
+        let why = page(&open(), &at, false).unwrap_err();
+        assert!(!why.is_empty());
+        assert!(!why.chars().any(char::is_control), "{why:?}");
+    }
+
+    #[test]
+    fn only_https_ever_leaves() {
+        // an address that is not https is turned away before anything is sent
         assert!(get("file:///etc/hostname").is_err());
         assert!(get("-o/tmp/x").is_err());
+        assert!(get("HTTP://example.com/").is_err());
+        assert!(get_any("http://example.com/").is_err());
         assert!(get_bytes("http://example.com/").is_err());
+        assert!(get_bytes("ftp://example.com/x").is_err());
+        // and so is one that carries a second line or a space
+        assert!(get("https://wttr.in/x\r\nHost: evil.example").is_err());
+        assert!(get("https://wttr.in/x y").is_err());
+
+        // the client refuses plain http by itself too
+        let (at, asked) = answering(reply("200 OK", "", b"plain"));
+        assert!(download(client(), &at, PAGE, false).is_err());
+        assert!(unasked(&asked));
+        let config = client().config();
+        assert!(config.https_only());
+        assert_eq!(config.max_redirects(), 0);
+    }
+
+    #[test]
+    fn a_page_gets_twenty_seconds_and_a_file_sixty() {
+        assert_eq!((PAGE.seconds, FILE.seconds), (20, 60));
+        // the largest radar scan seen in the archive is 21.5 MB
+        assert_eq!((PAGE.bytes, FILE.bytes), (8 * MB, 64 * MB));
     }
 
     const SEATTLE: &str = include_str!("../tests/fixtures/seattle.json");
@@ -900,13 +1120,22 @@ mod tests {
 
     #[test]
     fn a_failed_download_is_put_briefly() {
-        let curl = "curl: (22) The requested URL returned error: 500";
-        assert_eq!(brief(curl), "HTTP 500");
+        use ureq::Error;
         assert_eq!(
-            brief("curl: (28) Connection timed out after 20002 milliseconds"),
-            "Connection timed out after 20002 milliseconds"
+            brief(&Error::Timeout(ureq::Timeout::Global), PAGE),
+            "took longer than 20 seconds"
         );
-        assert_eq!(brief(""), "the download failed");
+        assert_eq!(
+            brief(&Error::BodyExceedsLimit(PAGE.bytes), PAGE),
+            "sent more than 8 MB"
+        );
+        assert_eq!(brief(&Error::HostNotFound, PAGE), "host not found");
+        let refused = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
+        assert_eq!(brief(&Error::Io(refused), PAGE), "refused");
+        // one line, and nothing in it that could drive the terminal
+        let why = brief(&Error::BadUri("x\u{1b}[2J\nsecond".to_string()), PAGE);
+        assert_eq!(why, "bad uri: x[2J");
+        assert_eq!(brief(&Error::Tls(""), PAGE), "the download failed");
     }
 
     #[test]

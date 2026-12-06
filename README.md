@@ -22,7 +22,12 @@ witt
 From a checkout, `cargo run --release -- 98101` does the same.
 
 Give it a US zip code or a city name. With no place it goes by your IP
-address. `curl` must be installed; the app uses it to fetch forecasts.
+address.
+
+Everything is fetched over https by the program itself, with nothing else
+to install. A proxy named in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` is
+used, and `NO_PROXY` is honoured. Certificates are checked against the
+Mozilla root list built into the program, not the system's list.
 
 | Key | What it does |
 |-----|--------------|

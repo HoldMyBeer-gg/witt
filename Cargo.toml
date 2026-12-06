@@ -21,6 +21,7 @@ anyhow = "1"
 nexrad-model = "1.0.0"
 nexrad-data = { version = "1.0.0", default-features = false, features = ["model"] }
 hdf5-reader = { version = "0.13.0", default-features = false }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 hdf5-writer = "0.13.0"

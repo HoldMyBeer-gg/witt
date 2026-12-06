@@ -341,7 +341,7 @@ mod tests {
             query.starts_with("name=x%26count%3D999%23frag%3Fy%3D1%2500&count=10"),
             "{url}"
         );
-        // curl reads braces and brackets as many addresses in one
+        // braces and brackets have no place bare in an address
         let url = url_for("x{a,b}[1-9]");
         assert!(!url.contains(['{', '}', '[', ']']), "{url}");
         assert!(url_for("Zürich").contains("name=Z%C3%BCrich&"));
