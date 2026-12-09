@@ -9,6 +9,16 @@ pub fn day_of_year(year: i32, month: u32, day: u32) -> u32 {
     BEFORE[(month.clamp(1, 12) - 1) as usize] + day + extra
 }
 
+/// How many minutes the sun runs ahead of a steady clock, at `g`
+/// radians through the year.
+fn equation_of_time(g: f64) -> f64 {
+    229.18
+        * (0.000075 + 0.001868 * g.cos()
+            - 0.032077 * g.sin()
+            - 0.014615 * (2.0 * g).cos()
+            - 0.040849 * (2.0 * g).sin())
+}
+
 /// Sunrise and sunset in minutes after local midnight, by the NOAA
 /// formula, good to a couple of minutes. `offset_min` is the local
 /// clock's lead on UTC. None when the sun does not rise or set that day.
@@ -22,11 +32,7 @@ pub fn times(
 ) -> Option<(u32, u32)> {
     let n = day_of_year(year, month, day) as f64;
     let g = 2.0 * std::f64::consts::PI / 365.0 * (n - 1.0);
-    let eqtime = 229.18
-        * (0.000075 + 0.001868 * g.cos()
-            - 0.032077 * g.sin()
-            - 0.014615 * (2.0 * g).cos()
-            - 0.040849 * (2.0 * g).sin());
+    let eqtime = equation_of_time(g);
     let decl = 0.006918 - 0.399912 * g.cos() + 0.070257 * g.sin() - 0.006758 * (2.0 * g).cos()
         + 0.000907 * (2.0 * g).sin()
         - 0.002697 * (3.0 * g).cos()
@@ -44,6 +50,15 @@ pub fn times(
         local(720.0 - 4.0 * (lon + ha) - eqtime),
         local(720.0 - 4.0 * (lon - ha) - eqtime),
     ))
+}
+
+/// When the sun is highest at a longitude, in minutes after midnight
+/// UTC of that date. East of Greenwich it can fall on the day before by
+/// the UTC clock, and is then below zero.
+pub fn noon_utc(year: i32, month: u32, day: u32, lon: f64) -> f64 {
+    let n = day_of_year(year, month, day) as f64;
+    let g = 2.0 * std::f64::consts::PI / 365.0 * (n - 1.0);
+    720.0 - 4.0 * lon - equation_of_time(g)
 }
 
 /// Minutes after midnight as "07:36 AM".
@@ -64,6 +79,17 @@ mod tests {
         let (up, down) = times(2026, 12, 1, 47.6062, -122.3321, -480).unwrap();
         assert!(up.abs_diff(7 * 60 + 36) <= 3, "sunrise at minute {up}");
         assert!(down.abs_diff(16 * 60 + 19) <= 3, "sunset at minute {down}");
+    }
+
+    #[test]
+    fn the_sun_is_highest_over_seattle_at_about_eight_in_the_evening_utc() {
+        // published solar noon on the first of December: 11:58 Pacific
+        // standard time, which is 19:58 UTC
+        let noon = noon_utc(2026, 12, 1, -122.3321);
+        assert!((noon - (19.0 * 60.0 + 58.0)).abs() <= 2.0, "noon at {noon}");
+        // east of Greenwich it comes before midday UTC, and far enough
+        // east it is on the day before by the UTC clock
+        assert!(noon_utc(2026, 12, 1, 139.69) < 4.0 * 60.0);
     }
 
     #[test]
