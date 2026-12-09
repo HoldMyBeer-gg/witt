@@ -901,12 +901,12 @@ async fn the_sky_moves_on_while_a_forecast_sits_on_screen() {
                 .map(|at| app.buffer()[at].bg)
                 .collect()
         };
-        // the fixture lands at 20:21, with the sun up at 07:36 and down
+        // the fixture lands at 20:30, with the sun up at 07:36 and down
         // at 16:20
         let night = weather::parse(SEATTLE).unwrap();
-        assert_eq!(night.local_minute, Some(20 * 60 + 21));
+        assert_eq!(night.local_minute, Some(20 * 60 + 30));
         let mut morning = night.clone();
-        morning.local_minute = Some(10 * 60 + 21);
+        morning.local_minute = Some(10 * 60 + 30);
 
         let at_night = app_with(100, 34, Status::Ready(night.clone()));
         let in_the_morning = app_with(100, 34, Status::Ready(morning));

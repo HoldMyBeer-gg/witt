@@ -198,12 +198,16 @@ pub fn parse(json: &str) -> Result<Report, String> {
         });
     }
 
+    let offset = days
+        .first()
+        .and_then(|today| zone_offset(area, today))
+        .or_else(|| solar_offset(area));
     Ok(Report {
         place,
         now,
         days,
-        local_minute: local_minute(cur, area),
-        utc_offset_min: solar_offset(area),
+        local_minute: local_minute(cur, offset),
+        utc_offset_min: offset,
         coords: number::<f64>(area, "latitude")
             .ok()
             .zip(number::<f64>(area, "longitude").ok()),
@@ -227,14 +231,35 @@ pub fn clock_minutes(s: &str) -> Option<u32> {
     }
 }
 
-/// The observation time is UTC; four minutes of clock per degree of
-/// longitude moves it to rough local time, with no time zone table.
-fn local_minute(cur: &Value, area: &Value) -> Option<u32> {
+/// The observation time is UTC; the local clock's lead on it moves it
+/// to local time.
+fn local_minute(cur: &Value, offset: Option<i32>) -> Option<u32> {
     let utc = clock_minutes(text(cur, "observation_time").ok()?)? as i64;
-    Some((utc + solar_offset(area)? as i64).rem_euclid(1440) as u32)
+    Some((utc + offset? as i64).rem_euclid(1440) as u32)
 }
 
-/// The sun's lead on UTC at a place, four minutes for each degree east.
+/// The local clock's lead on UTC, with no time zone table: a day's sun
+/// times are written by that clock, and when the sun is highest by UTC
+/// follows from the longitude. To the nearest quarter of an hour, as
+/// every zone is. None for a day without both times.
+fn zone_offset(area: &Value, day: &Day) -> Option<i32> {
+    let lon: f64 = number(area, "longitude").ok()?;
+    let (up, down) = (clock_minutes(&day.sunrise)?, clock_minutes(&day.sunset)?);
+    if down <= up {
+        return None;
+    }
+    let mut date = day.date.split('-').map(str::parse::<u32>);
+    let (year, month, date) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
+    let highest = f64::from(up + down) / 2.0;
+    let lead = highest - crate::sun::noon_utc(year as i32, month, date, lon);
+    let quarters = (lead / 15.0).round() as i32;
+    // only the time of day is wanted, so a zone a day ahead of another
+    // counts as the same one
+    Some((quarters * 15 + 720).rem_euclid(1440) - 720)
+}
+
+/// The sun's lead on UTC at a place, four minutes for each degree east,
+/// for when its clock's lead cannot be worked out.
 fn solar_offset(area: &Value) -> Option<i32> {
     let lon: f64 = number(area, "longitude").ok()?;
     Some((lon * 4.0).round() as i32)
@@ -1020,10 +1045,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_works_out_the_local_time_from_the_longitude() {
-        // observed 04:30 UTC at 122.331 W: 270 - 489 minutes, wrapped
+    fn parse_works_out_the_local_time_by_the_zones_clock() {
+        // observed 04:30 UTC, eight hours ahead of Seattle's clocks:
+        // 270 - 480 minutes, wrapped
         let r = parse(SEATTLE).unwrap();
-        assert_eq!(r.local_minute, Some(1221));
+        assert_eq!(r.local_minute, Some(1230));
     }
 
     #[test]
@@ -1234,10 +1260,10 @@ mod tests {
     fn the_time_of_day_comes_from_the_clock_not_from_a_stale_reading() {
         // the fixture was observed in the early evening, Seattle time
         let report = parse(SEATTLE).unwrap();
-        assert_eq!(report.local_minute, Some(1221));
+        assert_eq!(report.local_minute, Some(1230));
         let offset = report.utc_offset_min.expect("no offset for Seattle");
-        // Seattle is about eight hours behind UTC by the sun
-        assert!((-500..=-470).contains(&offset), "{offset}");
+        // Seattle is eight hours behind UTC
+        assert_eq!(offset, -480);
 
         // three in the morning UTC is early evening there, whatever the
         // reading says
@@ -1251,18 +1277,88 @@ mod tests {
         assert!(wrapped.local_minute.unwrap() > 16 * 60);
     }
 
+    /// The Seattle fixture moved to another spot and day, with the sun
+    /// times that place's clocks would show.
+    fn moved(lat: f64, lon: f64, date: &str, sunrise: &str, sunset: &str) -> String {
+        let mut root: Value = serde_json::from_str(SEATTLE).unwrap();
+        root["nearest_area"][0]["latitude"] = lat.to_string().into();
+        root["nearest_area"][0]["longitude"] = lon.to_string().into();
+        root["weather"][0]["date"] = date.into();
+        root["weather"][0]["astronomy"][0]["sunrise"] = sunrise.into();
+        root["weather"][0]["astronomy"][0]["sunset"] = sunset.into();
+        root.to_string()
+    }
+
+    #[test]
+    fn the_time_of_day_is_by_the_zones_clock_as_the_sun_times_are() {
+        // Seattle keeps Pacific time, eight hours behind UTC, though the
+        // sun there is nine minutes later than that. Observed 04:30 UTC
+        let seattle = parse(SEATTLE).unwrap();
+        assert_eq!(seattle.utc_offset_min, Some(-480));
+        assert_eq!(seattle.local_minute, Some(20 * 60 + 30));
+
+        // London in July is on summer time, an hour ahead of UTC and of
+        // its sun
+        let london = parse(&moved(
+            51.5074,
+            -0.1278,
+            "2026-07-01",
+            "04:47 AM",
+            "09:21 PM",
+        ));
+        assert_eq!(london.unwrap().utc_offset_min, Some(60));
+
+        // Kashgar keeps Beijing time, three hours ahead of its sun
+        let kashgar = parse(&moved(39.47, 75.99, "2026-12-09", "10:06 AM", "07:31 PM"));
+        assert_eq!(kashgar.unwrap().utc_offset_min, Some(480));
+
+        // Kathmandu is five and three quarter hours ahead of UTC
+        let kathmandu = parse(&moved(
+            27.7172,
+            85.324,
+            "2026-12-09",
+            "06:44 AM",
+            "05:09 PM",
+        ));
+        assert_eq!(kathmandu.unwrap().utc_offset_min, Some(345));
+    }
+
+    #[test]
+    fn without_sun_times_the_time_of_day_goes_by_the_sun() {
+        // midwinter in the far north, where the sun does not rise: the
+        // service writes midnight for both times
+        let tromso = parse(&moved(
+            69.6492,
+            18.9553,
+            "2026-12-09",
+            "12:00 AM",
+            "12:00 AM",
+        ));
+        // four minutes for each degree east
+        assert_eq!(tromso.unwrap().utc_offset_min, Some(76));
+        // and times that are not times at all
+        let unread = parse(&moved(
+            69.6492,
+            18.9553,
+            "2026-06-21",
+            "No sunrise",
+            "No sunset",
+        ));
+        assert_eq!(unread.unwrap().utc_offset_min, Some(76));
+    }
+
     #[test]
     fn a_forecast_that_has_sat_on_screen_is_that_much_later_in_the_day() {
-        // the fixture was observed at 20:21, Seattle time
+        // the fixture was observed at 20:30, Seattle time
         let report = parse(SEATTLE).unwrap();
-        assert_eq!(report.clone().later_by(0).local_minute, Some(1221));
-        assert_eq!(report.clone().later_by(14).local_minute, Some(1235));
+        assert_eq!(report.clone().later_by(0).local_minute, Some(1230));
+        assert_eq!(report.clone().later_by(14).local_minute, Some(1244));
         // past midnight it wraps
-        assert_eq!(report.clone().later_by(4 * 60).local_minute, Some(21));
+        assert_eq!(report.clone().later_by(4 * 60).local_minute, Some(30));
         // more than a day old is still a time of day
         assert_eq!(
             report.clone().later_by(1440 * 3 + 5).local_minute,
-            Some(1226)
+            Some(1235)
         );
         // a report with no time of day stays without one
         let mut blank = report;
