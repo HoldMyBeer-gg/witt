@@ -2338,15 +2338,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "same-file"
-version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
-dependencies = [
- "winapi-util",
-]
-
-[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2687,9 +2678,9 @@ dependencies = [
 
 [[package]]
 name = "textual-rs"
-version = "0.10.8"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8591b7ec406ac4b4ca965eb16f143a62389ea3be579b0b6bb6330e5e5e9a4869"
+checksum = "fd4714bbf87f914f72e0617355d5932eb53780253d016c9647189b2f2fb62e18"
 dependencies = [
  "any_spawner",
  "anyhow",
@@ -2711,14 +2702,13 @@ dependencies = [
  "textual-rs-macros",
  "tokio",
  "unicode-width",
- "walkdir",
 ]
 
 [[package]]
 name = "textual-rs-macros"
-version = "0.10.8"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db8788c9d3e70750233479304bb3ac4dda6bc5ad2f08b8a59fdb2bb4e72e9330"
+checksum = "02c796f7e58159ea73888b9eb709ab8c2107cdf88c185488f4ee022e71e68750"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2941,16 +2931,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d9b2acfb050df409c972a37d3b8e08cdea3bddb0c09db9d53137e504cfabed0"
 dependencies = [
  "utf8parse",
-]
-
-[[package]]
-name = "walkdir"
-version = "2.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
-dependencies = [
- "same-file",
- "winapi-util",
 ]
 
 [[package]]
@@ -3198,15 +3178,6 @@ name = "winapi-i686-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
-
-[[package]]
-name = "winapi-util"
-version = "0.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
-dependencies = [
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "winapi-x86_64-pc-windows-gnu"
