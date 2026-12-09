@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -328,6 +328,20 @@ const FEATURES: [(&str, &str, bool); 7] = [
 const LOOP: &str = "Loop";
 const LOOP_FEATURE: &str = "loop";
 
+/// When the forecast on screen landed, shared by the screen and its view.
+type Landed = Arc<Mutex<Instant>>;
+
+/// Whole minutes since the forecast on screen landed.
+fn minutes_since(landed: &Landed) -> u64 {
+    landed
+        .lock()
+        .map(|then| then.elapsed().as_secs() / 60)
+        .unwrap_or(0)
+}
+
+/// How often the screen is drawn again for the sky to keep the time.
+const CLOCK_EVERY: Duration = Duration::from_secs(60);
+
 /// How often the forecast refreshes itself.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
 
@@ -435,7 +449,7 @@ const fn saved_key(number: char, action: &'static str) -> KeyBinding {
 const FLASH_FOR: Duration = Duration::from_millis(2500);
 
 /// A word of confirmation and when it was said. Shared with the view.
-type Flash = Arc<std::sync::Mutex<Option<(String, Instant)>>>;
+type Flash = Arc<Mutex<Option<(String, Instant)>>>;
 
 /// The units a shared switch stands at.
 fn units_at(place: &AtomicU8) -> weather::Units {
@@ -609,6 +623,9 @@ pub struct WeatherScreen {
     radar_on_mount: Cell<bool>,
     radar_timer: Cell<Option<TimerId>>,
     radar_busy: Cell<bool>,
+    /// When the forecast on screen landed. Shared with the view, which
+    /// moves the time of day on by how long ago that was.
+    landed: Landed,
 }
 
 impl WeatherScreen {
@@ -640,7 +657,17 @@ impl WeatherScreen {
             radar_on_mount: Cell::new(false),
             radar_timer: Cell::new(None),
             radar_busy: Cell::new(false),
+            landed: Arc::new(Mutex::new(Instant::now())),
         }
+    }
+
+    /// Show the forecast as one that landed `age` ago.
+    pub fn with_forecast_age(self, age: Duration) -> Self {
+        if let (Ok(mut landed), Some(then)) = (self.landed.lock(), Instant::now().checked_sub(age))
+        {
+            *landed = then;
+        }
+        self
     }
 
     /// Keep the saved places in `file`, and start with what it holds.
@@ -860,6 +887,8 @@ impl Widget for WeatherScreen {
         self.refresh_timer.set(Some(timer.id()));
         let timer = ctx.set_interval(id, RADAR_EVERY);
         self.radar_timer.set(Some(timer.id()));
+        // each tick draws the screen again, which is all this one is for
+        ctx.set_interval(id, CLOCK_EVERY);
         if self.fetch_on_mount.get() {
             self.load(ctx, false);
         } else if self.radar_on_mount.get() {
@@ -883,6 +912,7 @@ impl Widget for WeatherScreen {
             radar_stale: self.radar_stale.clone(),
             favorites: self.favorites.clone(),
             flash: self.flash.clone(),
+            landed: self.landed.clone(),
         };
         vec![
             Box::new(Header::new("Weather")),
@@ -1090,6 +1120,9 @@ impl Widget for WeatherScreen {
             let fetched = &done.value;
             if fetched.place == *self.place.borrow() {
                 self.busy.set(false);
+                if let (Ok(_), Ok(mut landed)) = (&fetched.result, self.landed.lock()) {
+                    *landed = Instant::now();
+                }
                 let (status, note) =
                     after_fetch(&self.status.get_untracked(), fetched.result.clone());
                 self.status.set(status);
@@ -1119,6 +1152,7 @@ struct Shared {
     radar_stale: Arc<AtomicBool>,
     favorites: Arc<Reactive<Favorites>>,
     flash: Flash,
+    landed: Landed,
 }
 
 /// One entry in a group: a panel that paints, or a group inside it.
@@ -1166,6 +1200,7 @@ impl Widget for Group {
                     radar_stale: self.shared.radar_stale.clone(),
                     favorites: self.shared.favorites.clone(),
                     flash: self.shared.flash.clone(),
+                    landed: self.shared.landed.clone(),
                     radar_drawn: RefCell::new(Vec::new()),
                 }) as Box<dyn Widget>,
                 Node::PlaceBox => Box::new(Input::new("Zip or city, then Enter")),
@@ -1271,6 +1306,7 @@ struct Panel {
     radar_stale: Arc<AtomicBool>,
     favorites: Arc<Reactive<Favorites>>,
     flash: Flash,
+    landed: Landed,
     /// Radar pictures already drawn, and what each was drawn from, so a
     /// sweep is worked out once and not on every frame it is shown.
     radar_drawn: RefCell<Vec<(u64, Canvas)>>,
@@ -1397,7 +1433,9 @@ impl Widget for Panel {
             return;
         }
         let report = match self.status.get_untracked() {
-            Status::Ready(report) => report,
+            // the time of day was set when the forecast landed, and the
+            // day has gone on since
+            Status::Ready(report) => report.later_by(minutes_since(&self.landed)),
             Status::Loading(place) if self.part == Part::Hero => {
                 let what = if place.is_empty() {
                     "your location"
