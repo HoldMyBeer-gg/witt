@@ -887,6 +887,47 @@ async fn text_on_the_sky_takes_the_colour_of_the_cloud_behind_each_letter() {
     .await;
 }
 
+/// The sky follows the clock between fetches: a forecast that landed at
+/// night and has sat on screen until mid-morning is drawn with the sky
+/// of one that landed in mid-morning.
+#[tokio::test]
+async fn the_sky_moves_on_while_a_forecast_sits_on_screen() {
+    local(async {
+        use std::time::Duration;
+        // the top rows of the hero, where the sky is
+        let sky = |app: &TestApp| -> Vec<ratatui::style::Color> {
+            (3..9u16)
+                .flat_map(|y| (0..100u16).map(move |x| (x, y)))
+                .map(|at| app.buffer()[at].bg)
+                .collect()
+        };
+        // the fixture lands at 20:21, with the sun up at 07:36 and down
+        // at 16:20
+        let night = weather::parse(SEATTLE).unwrap();
+        assert_eq!(night.local_minute, Some(20 * 60 + 21));
+        let mut morning = night.clone();
+        morning.local_minute = Some(10 * 60 + 21);
+
+        let at_night = app_with(100, 34, Status::Ready(night.clone()));
+        let in_the_morning = app_with(100, 34, Status::Ready(morning));
+        assert_ne!(sky(&at_night), sky(&in_the_morning));
+
+        let status = Status::Ready(night);
+        let fourteen_hours_on = TestApp::new_styled(100, 34, CSS, move || {
+            Box::new(
+                WeatherScreen::with_status("Seattle", status)
+                    .with_forecast_age(Duration::from_secs(14 * 3600))
+                    .with_fetcher(offline()),
+            )
+        });
+        assert!(
+            sky(&fourteen_hours_on) == sky(&in_the_morning),
+            "the sky stayed where it was when the forecast landed"
+        );
+    })
+    .await;
+}
+
 /// A radar sweep with one patch of rain 40 km east of the radar.
 fn rain_patch() -> witt::radar::Polar {
     let mut polar = witt::radar::Polar::empty("KTST", 47.6, -122.3, 2.0, 1.0, 200);

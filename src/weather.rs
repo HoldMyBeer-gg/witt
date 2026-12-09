@@ -495,6 +495,15 @@ impl Report {
         self
     }
 
+    /// The report as it stands `minutes` after its time of day was set:
+    /// a forecast sits on screen between fetches, and the day goes on.
+    pub fn later_by(mut self, minutes: u64) -> Self {
+        self.local_minute = self
+            .local_minute
+            .map(|minute| ((minute as u64 + minutes) % 1440) as u32);
+        self
+    }
+
     /// The next `n` three-hour slots, starting with the one in progress,
     /// each with the index of its day.
     pub fn upcoming(&self, n: usize) -> Vec<(usize, &Hour)> {
@@ -1240,6 +1249,25 @@ mod tests {
         // and it wraps past midnight
         let wrapped = report.at_utc_minute(60);
         assert!(wrapped.local_minute.unwrap() > 16 * 60);
+    }
+
+    #[test]
+    fn a_forecast_that_has_sat_on_screen_is_that_much_later_in_the_day() {
+        // the fixture was observed at 20:21, Seattle time
+        let report = parse(SEATTLE).unwrap();
+        assert_eq!(report.clone().later_by(0).local_minute, Some(1221));
+        assert_eq!(report.clone().later_by(14).local_minute, Some(1235));
+        // past midnight it wraps
+        assert_eq!(report.clone().later_by(4 * 60).local_minute, Some(21));
+        // more than a day old is still a time of day
+        assert_eq!(
+            report.clone().later_by(1440 * 3 + 5).local_minute,
+            Some(1226)
+        );
+        // a report with no time of day stays without one
+        let mut blank = report;
+        blank.local_minute = None;
+        assert_eq!(blank.later_by(30).local_minute, None);
     }
 
     #[test]
