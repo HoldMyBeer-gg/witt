@@ -1325,16 +1325,26 @@ mod tests {
 
     #[test]
     fn without_sun_times_the_time_of_day_goes_by_the_sun() {
-        // midsummer in the far north: the sun does not set
+        // midwinter in the far north, where the sun does not rise: the
+        // service writes midnight for both times
         let tromso = parse(&moved(
+            69.6492,
+            18.9553,
+            "2026-12-09",
+            "12:00 AM",
+            "12:00 AM",
+        ));
+        // four minutes for each degree east
+        assert_eq!(tromso.unwrap().utc_offset_min, Some(76));
+        // and times that are not times at all
+        let unread = parse(&moved(
             69.6492,
             18.9553,
             "2026-06-21",
             "No sunrise",
             "No sunset",
         ));
-        // four minutes for each degree east
-        assert_eq!(tromso.unwrap().utc_offset_min, Some(76));
+        assert_eq!(unread.unwrap().utc_offset_min, Some(76));
     }
 
     #[test]
