@@ -339,9 +339,6 @@ fn minutes_since(landed: &Landed) -> u64 {
         .unwrap_or(0)
 }
 
-/// How often the screen is drawn again for the sky to keep the time.
-const CLOCK_EVERY: Duration = Duration::from_secs(60);
-
 /// How often the forecast refreshes itself.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
 
@@ -887,8 +884,6 @@ impl Widget for WeatherScreen {
         self.refresh_timer.set(Some(timer.id()));
         let timer = ctx.set_interval(id, RADAR_EVERY);
         self.radar_timer.set(Some(timer.id()));
-        // each tick draws the screen again, which is all this one is for
-        ctx.set_interval(id, CLOCK_EVERY);
         if self.fetch_on_mount.get() {
             self.load(ctx, false);
         } else if self.radar_on_mount.get() {
