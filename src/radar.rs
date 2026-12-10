@@ -223,8 +223,19 @@ impl Polar {
     }
 }
 
-/// The sweep to show: the lowest tilt, and of the passes at that tilt
-/// the one that reaches farthest.
+/// A sweep that went all the way round: its last radial says so. A
+/// volume still arriving can end part way round one.
+fn finished(sweep: &Sweep) -> bool {
+    use nexrad_model::data::RadialStatus::{ElevationEnd, ScanEnd};
+    sweep
+        .radials()
+        .last()
+        .is_some_and(|r| matches!(r.radial_status(), ElevationEnd | ScanEnd))
+}
+
+/// The sweep to show: the lowest tilt, and of the finished passes at
+/// that tilt the one that reaches farthest, the later of two that reach
+/// as far.
 pub fn pick_sweep(scan: &Scan) -> Option<&Sweep> {
     let reach = |sweep: &Sweep| {
         sweep
@@ -237,11 +248,12 @@ pub fn pick_sweep(scan: &Scan) -> Option<&Sweep> {
     let lowest = scan
         .sweeps()
         .iter()
-        .filter(|s| reach(s) > 0)
+        .filter(|s| finished(s) && reach(s) > 0)
         .filter_map(|s| s.elevation_angle_degrees())
         .fold(f32::MAX, f32::min);
     scan.sweeps()
         .iter()
+        .filter(|s| finished(s))
         .filter(|s| {
             s.elevation_angle_degrees()
                 .is_some_and(|e| (e - lowest).abs() < 0.2)
@@ -421,6 +433,11 @@ pub fn fetch_recent(lat: f64, lon: f64, n: usize) -> Result<Vec<Polar>, String> 
     }
     let points = crate::weather::get_any(&crate::nws::points_url(lat, lon))?;
     let station = station_for(&points)?;
+    // the scan still under way, when the real-time feed has it, is
+    // minutes newer than the archive's newest
+    if let Ok(scans) = crate::live::fetch_recent(&station, n) {
+        return Ok(scans);
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -455,7 +472,7 @@ pub fn fetch_recent(lat: f64, lon: f64, n: usize) -> Result<Vec<Polar>, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexrad_model::data::{MomentData, Product, Radial, VcpNumber};
+    use nexrad_model::data::{MomentData, Product, Radial, RadialStatus, VcpNumber};
 
     const POINTS: &str = include_str!("../tests/fixtures/nws_points_seattle.json");
 
@@ -660,15 +677,73 @@ mod tests {
         }
     }
 
+    /// A sweep of one radial that is also its last, as a finished
+    /// sweep's last radial is marked.
+    fn finished(number: u8, elevation: f32, raw: Vec<u8>) -> Sweep {
+        Sweep::new(number, vec![ending(radial(0.0, (number, elevation), raw))]).unwrap()
+    }
+
+    fn ending(r: Radial) -> Radial {
+        let moment = r.reflectivity().unwrap().clone();
+        Radial::builder(
+            1,
+            r.azimuth_angle_degrees(),
+            r.elevation_number(),
+            r.elevation_angle_degrees(),
+        )
+        .moment(moment)
+        .radial_status(RadialStatus::ElevationEnd)
+        .build()
+        .unwrap()
+    }
+
     #[test]
     fn the_lowest_tilt_with_the_longest_reach_is_shown() {
         let sweeps = vec![
-            Sweep::new(1, vec![radial(0.0, (1, 0.48), vec![100; 8])]).unwrap(),
-            Sweep::new(2, vec![radial(0.0, (2, 0.48), vec![100; 4])]).unwrap(),
-            Sweep::new(3, vec![radial(0.0, (3, 0.88), vec![100; 12])]).unwrap(),
+            finished(1, 0.48, vec![100; 8]),
+            finished(2, 0.48, vec![100; 4]),
+            finished(3, 0.88, vec![100; 12]),
         ];
         let scan = Scan::new(VcpNumber::from(212), None, sweeps);
         assert_eq!(pick_sweep(&scan).unwrap().elevation_number(), 1);
+    }
+
+    #[test]
+    fn a_sweep_still_being_scanned_is_not_shown() {
+        // a volume caught part way round its lowest tilt
+        let partial = Sweep::new(
+            3,
+            vec![
+                radial(0.0, (3, 0.48), vec![100; 8]),
+                radial(1.0, (3, 0.48), vec![100; 8]),
+            ],
+        )
+        .unwrap();
+        let sweeps = vec![
+            finished(1, 0.48, vec![100; 8]),
+            finished(2, 0.48, vec![100; 4]),
+            partial,
+        ];
+        let scan = Scan::new(VcpNumber::from(212), None, sweeps);
+        assert_eq!(pick_sweep(&scan).unwrap().elevation_number(), 1);
+        let only_partial = Scan::new(
+            VcpNumber::from(212),
+            None,
+            vec![Sweep::new(1, vec![radial(0.0, (1, 0.48), vec![100; 8])]).unwrap()],
+        );
+        assert!(pick_sweep(&only_partial).is_none());
+    }
+
+    #[test]
+    fn of_two_full_passes_at_the_lowest_tilt_the_later_is_shown() {
+        // SAILS goes back down to the lowest tilt part way through a volume
+        let sweeps = vec![
+            finished(1, 0.48, vec![100; 8]),
+            finished(2, 1.32, vec![100; 8]),
+            finished(3, 0.48, vec![100; 8]),
+        ];
+        let scan = Scan::new(VcpNumber::from(212), None, sweeps);
+        assert_eq!(pick_sweep(&scan).unwrap().elevation_number(), 3);
     }
 
     #[test]

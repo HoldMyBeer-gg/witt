@@ -118,9 +118,13 @@ every 50 km and the outlines of the states and coast.
 - Ctrl+G shows it full screen at any window size.
 - The dashboard carries it as a tile that grows with the window.
 
-witt reads the raw scan (NOAA NEXRAD Level II, from the public archive on AWS)
-and draws it itself, so it is as sharp as the terminal allows. A scan is about
-4 MB and the radar refreshes every ten minutes.
+witt reads the raw scan (NOAA NEXRAD Level II) and draws it itself, so it is
+as sharp as the terminal allows. It takes the scan while it is still under way,
+from the real-time feed on AWS, which publishes each volume in chunks a few
+seconds apart: the lowest sweep is ready about half a minute after the radar
+starts it. If the real-time feed has nothing recent, witt falls back to the
+archive of finished scans. The radar refreshes every two minutes, and only new
+chunks are downloaded.
 
 For places in the United Kingdom, the picture comes from the Met Office's
 composite of all its radars: one file of about 120 KB for the whole country,
