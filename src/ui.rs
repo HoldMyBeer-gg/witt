@@ -2015,9 +2015,15 @@ fn paint_radar(
     };
     pen.put(0, 1, &caption, on_map);
 
+    // the row under the map in the map's colour, all the way across.
+    // Konsole's Sixel spills the picture's last 6-pixel band into it, and
+    // textual-rs paints over the spill by sending the row again after each
+    // frame, which it can only do for a cell with a colour of its own
+    let y = pen.area.height - 1;
+    pen.put(0, y, &" ".repeat(w as usize), on_map);
+
     // the colour scale along the bottom, light to heavy
     if h >= 6 && w >= 30 {
-        let y = pen.area.height - 1;
         pen.put(0, y, " light ", on_map);
         let mut x = 7;
         for dbz in [12.0, 22.0, 30.0, 40.0, 48.0, 56.0, 68.0] {

@@ -1389,6 +1389,49 @@ fn a_loop_steps_through_its_scans_and_rests_on_the_newest() {
 }
 
 #[tokio::test]
+async fn on_sixel_the_row_under_the_radar_map_is_painted_all_the_way_across() {
+    // Konsole's Sixel spills the picture's last 6-pixel band into the
+    // row below. textual-rs paints over the spill by sending that row
+    // again after each frame, which it can only do for a cell with a
+    // colour of its own: a bare cell kept a stripe of radar colours
+    use ratatui::style::Color;
+    use textual_rs::image::ImageProtocol;
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let polar = rain_patch();
+        let app = textual_rs::App::new(move || {
+            let polar = polar.clone();
+            Box::new(
+                WeatherScreen::with_status("Seattle", Status::Ready(report))
+                    .with_fetcher(offline())
+                    .with_radar(Arc::new(move |_lat: f64, _lon: f64, _frames: usize| {
+                        Ok(vec![polar.clone()])
+                    })),
+            )
+        })
+        .with_css(CSS)
+        .with_image_protocol(ImageProtocol::Sixel);
+        let mut app = TestApp::from_app(100, 34, app);
+        app.pilot().settle().await;
+        ctrl(&mut app, 'g').await;
+        let text = wait_for(&mut app, "heavy").await;
+        let row = text.lines().position(|l| l.contains("heavy")).unwrap() as u16;
+        let buf = app.buffer();
+        let bare: Vec<u16> = (0..buf.area.width)
+            .filter(|&x| {
+                let cell = &buf[(x, row)];
+                cell.symbol() == " " && !matches!(cell.bg, Color::Rgb(..))
+            })
+            .collect();
+        assert!(
+            bare.is_empty(),
+            "bare cells on row {row} at {bare:?}\n{text}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn ctrl_g_gives_the_radar_the_whole_screen_and_gives_it_back() {
     local(async {
         // a window too small for the dashboard still gets the full radar
