@@ -278,9 +278,10 @@ pub fn loop_frame(frames: usize, t: f32) -> usize {
     ((at / step) as usize).min(frames - 1)
 }
 
-/// How often the radar refreshes itself. Stations finish a new scan
-/// every five to ten minutes.
-pub const RADAR_EVERY: Duration = Duration::from_secs(10 * 60);
+/// How often the radar refreshes itself. A station starts a new volume
+/// every five to ten minutes, and SAILS scans the lowest tilt again part
+/// way through, so a new sweep can land every couple of minutes.
+pub const RADAR_EVERY: Duration = Duration::from_secs(2 * 60);
 
 /// Run slow work where it cannot hold the app open, and wait for its
 /// answer. The work gets a thread of its own, not one of the runtime's:

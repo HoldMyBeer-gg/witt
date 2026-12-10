@@ -1,6 +1,7 @@
 pub mod favorites;
 pub mod geo;
 pub mod gfx;
+pub mod live;
 pub mod map;
 pub mod nws;
 pub mod radar;
