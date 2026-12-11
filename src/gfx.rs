@@ -605,14 +605,14 @@ pub fn draw_backdrop(c: &mut Canvas, kind: Kind, night: bool, drift: f32, t: f32
         };
         let shift = layer_shift(depth, drift, t);
         for i in 0..count {
-            let salt = 40 + n as u32 * 10;
-            let cloud_w = size * (0.8 + 0.5 * unit(i, salt));
+            let stream = 40 + n as u32 * 10;
+            let cloud_w = size * (0.8 + 0.5 * unit(i, stream));
             // spread along a track a cloud wider than the canvas, so each
             // one slides fully off one side before coming on at the other
             let track = w + cloud_w;
-            let start = (i as f32 + unit(i, salt + 1) * 0.6) / count as f32 * track;
+            let start = (i as f32 + unit(i, stream + 1) * 0.6) / count as f32 * track;
             let cx = (start + shift).rem_euclid(track) - cloud_w / 2.0;
-            let cy = h * (top + band * unit(i, salt + 2));
+            let cy = h * (top + band * unit(i, stream + 2));
             let bounds = (
                 cx - 0.5 * cloud_w,
                 cy - 0.4 * cloud_w,
@@ -1002,9 +1002,9 @@ fn scramble(n: u32) -> u32 {
     x
 }
 
-/// A steady number from 0 to 1 for drop `i`, a different one per `salt`.
-fn unit(i: u32, salt: u32) -> f32 {
-    (scramble(i ^ salt.wrapping_mul(0x51ED_270B)) % 10_000) as f32 / 10_000.0
+/// A steady number from 0 to 1 for drop `i`, a different one per `stream`, so each use draws its own sequence.
+fn unit(i: u32, stream: u32) -> f32 {
+    (scramble(i ^ stream.wrapping_mul(0x51ED_270B)) % 10_000) as f32 / 10_000.0
 }
 
 /// Draw the drops or flakes as they are `t` seconds in, at two depths.
