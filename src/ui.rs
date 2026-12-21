@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -909,6 +909,7 @@ impl Widget for WeatherScreen {
             favorites: self.favorites.clone(),
             flash: self.flash.clone(),
             landed: self.landed.clone(),
+            ahead_scroll: Arc::new(AtomicUsize::new(0)),
         };
         vec![
             Box::new(Header::new("Weather")),
@@ -1149,6 +1150,8 @@ struct Shared {
     favorites: Arc<Reactive<Favorites>>,
     flash: Flash,
     landed: Landed,
+    /// How many rows the days ahead are scrolled down.
+    ahead_scroll: Arc<AtomicUsize>,
 }
 
 /// One entry in a group: a panel that paints, or a group inside it.
@@ -1198,6 +1201,8 @@ impl Widget for Group {
                     flash: self.shared.flash.clone(),
                     landed: self.shared.landed.clone(),
                     radar_drawn: RefCell::new(Vec::new()),
+                    ahead_scroll: self.shared.ahead_scroll.clone(),
+                    area: Cell::new(Rect::default()),
                 }) as Box<dyn Widget>,
                 Node::PlaceBox => Box::new(Input::new("Zip or city, then Enter")),
                 Node::Toggle(label, feature, on) => Box::new(Toggle {
@@ -1306,7 +1311,30 @@ struct Panel {
     /// Radar pictures already drawn, and what each was drawn from, so a
     /// sweep is worked out once and not on every frame it is shown.
     radar_drawn: RefCell<Vec<(u64, Canvas)>>,
+    /// How many rows the days ahead are scrolled down, shared with the
+    /// day list so that a click there can move it.
+    ahead_scroll: Arc<AtomicUsize>,
+    /// Where the panel was last drawn, to tell which line a click hit.
+    area: Cell<Rect>,
 }
+
+/// The wheel and the arrows scroll the days ahead.
+static AHEAD_KEYS: &[KeyBinding] = &[
+    KeyBinding {
+        key: KeyCode::Up,
+        modifiers: KeyModifiers::NONE,
+        action: "scroll_up",
+        description: "Scroll up",
+        show: false,
+    },
+    KeyBinding {
+        key: KeyCode::Down,
+        modifiers: KeyModifiers::NONE,
+        action: "scroll_down",
+        description: "Scroll down",
+        show: false,
+    },
+];
 
 /// Pictures a panel may need: the sky, an icon for each day card, or
 /// an icon for each of the hours ahead.
@@ -1388,7 +1416,55 @@ impl Widget for Panel {
         self.own_id.set(None);
     }
 
+    fn key_bindings(&self) -> &[KeyBinding] {
+        if self.part == Part::Ahead {
+            AHEAD_KEYS
+        } else {
+            &[]
+        }
+    }
+
+    fn on_action(&self, action: &str, _ctx: &AppContext) {
+        // the panel keeps the offset within the days when it draws
+        let scroll = self.ahead_scroll.load(Ordering::Relaxed);
+        match action {
+            "scroll_up" => self
+                .ahead_scroll
+                .store(scroll.saturating_sub(1), Ordering::Relaxed),
+            "scroll_down" => self
+                .ahead_scroll
+                .store(scroll.saturating_add(1), Ordering::Relaxed),
+            _ => {}
+        }
+    }
+
+    fn on_event(&self, event: &dyn std::any::Any, _ctx: &AppContext) -> EventPropagation {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let Some(click) = event.downcast_ref::<MouseEvent>() else {
+            return EventPropagation::Continue;
+        };
+        if self.part != Part::DayLines || click.kind != MouseEventKind::Down(MouseButton::Left) {
+            return EventPropagation::Continue;
+        }
+        let Status::Ready(report) = self.status.get_untracked() else {
+            return EventPropagation::Continue;
+        };
+        let line = click
+            .row
+            .checked_sub(self.area.get().y)
+            .and_then(|row| row.checked_sub(DAY_LINES_TOP));
+        match line {
+            Some(day) if usize::from(day) < report.days.len() => {
+                self.ahead_scroll
+                    .store(ahead_start(&report, usize::from(day)), Ordering::Relaxed);
+                EventPropagation::Stop
+            }
+            _ => EventPropagation::Continue,
+        }
+    }
+
     fn render(&self, ctx: &AppContext, area: Rect, buf: &mut Buffer) {
+        self.area.set(area);
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -1478,7 +1554,12 @@ impl Widget for Panel {
             Part::Wind => paint_wind(&mut pen, &report),
             Part::Humidity => paint_humidity(&mut pen, &report),
             Part::Sun => paint_sun(&mut pen, &report),
-            Part::Ahead => paint_ahead(&mut pen, &report),
+            Part::Ahead => {
+                let asked = self.ahead_scroll.load(Ordering::Relaxed);
+                let shown = paint_ahead(&mut pen, &report, asked);
+                // past the end is the end: the wheel cannot run on below it
+                self.ahead_scroll.store(shown, Ordering::Relaxed);
+            }
             Part::Radar | Part::RadarFull => {}
         }
     }
@@ -2242,44 +2323,111 @@ fn paint_sun(pen: &mut Pen, report: &Report) {
 }
 
 /// The days after today, a line for each three-hour slot.
-fn paint_ahead(pen: &mut Pen, report: &Report) {
+/// The row of the days ahead that `day` starts on.  Today's hours are
+/// the cards, so today, and the first day ahead, start at the top.
+fn ahead_start(report: &Report, day: usize) -> usize {
+    report
+        .days
+        .iter()
+        .skip(1)
+        .take(day.saturating_sub(1))
+        .map(|d| d.hours.len().saturating_add(2))
+        .sum()
+}
+
+/// How many rows the days ahead take: a heading and the hours for each,
+/// with a blank row between days.
+fn ahead_rows(report: &Report) -> usize {
+    ahead_start(report, report.days.len()).saturating_sub(1)
+}
+
+/// Paints the days after today, `scroll` rows down, with a scroll bar
+/// when they do not fit.  Returns the scroll it painted at, which stops
+/// where the last row meets the bottom.
+fn paint_ahead(pen: &mut Pen, report: &Report, scroll: usize) -> usize {
     let base = pen.base;
     let dim = base.add_modifier(Modifier::DIM);
-    let mut y = 0;
+    let height = usize::from(pen.area.height);
+    let total = ahead_rows(report);
+    let scroll = scroll.min(total.saturating_sub(height));
+    // the row on screen for row `y` of the days, if it shows
+    let at = |y: usize| {
+        y.checked_sub(scroll)
+            .filter(|&row| row < height)
+            .and_then(|row| u16::try_from(row).ok())
+    };
+    let mut y = 0usize;
     for day in report.days.iter().skip(1) {
-        if y + 2 > pen.area.height {
-            return;
-        }
-        pen.put(
-            1,
-            y,
-            &day_label(&day.date),
-            base.add_modifier(Modifier::BOLD),
-        );
-        pen.put(
-            12,
-            y,
-            &format!(
-                "{}° / {}°",
-                pen.units.temp(day.max_f),
-                pen.units.temp(day.min_f)
-            ),
-            base.fg(rgb(gfx::temp_colour(day.max_f))),
-        );
-        y += 1;
-        for hour in &day.hours {
-            pen.put(1, y, &format!("{:>4}", weather::hour_label(hour.hour)), dim);
+        if let Some(row) = at(y) {
             pen.put(
-                7,
-                y,
-                &format!("{:>3}°", pen.units.temp(hour.temp_f)),
-                base.fg(rgb(gfx::temp_colour(hour.temp_f))),
+                1,
+                row,
+                &day_label(&day.date),
+                base.add_modifier(Modifier::BOLD),
             );
-            pen.put(13, y, &format!("{:>3}%", hour.rain_pct), base.fg(rgb(RAIN)));
-            pen.put(19, y, &hour.desc, base);
-            y += 1;
+            pen.put(
+                12,
+                row,
+                &format!(
+                    "{}° / {}°",
+                    pen.units.temp(day.max_f),
+                    pen.units.temp(day.min_f)
+                ),
+                base.fg(rgb(gfx::temp_colour(day.max_f))),
+            );
         }
-        y += 1;
+        y = y.saturating_add(1);
+        for hour in &day.hours {
+            if let Some(row) = at(y) {
+                pen.put(
+                    1,
+                    row,
+                    &format!("{:>4}", weather::hour_label(hour.hour)),
+                    dim,
+                );
+                pen.put(
+                    7,
+                    row,
+                    &format!("{:>3}°", pen.units.temp(hour.temp_f)),
+                    base.fg(rgb(gfx::temp_colour(hour.temp_f))),
+                );
+                pen.put(
+                    13,
+                    row,
+                    &format!("{:>3}%", hour.rain_pct),
+                    base.fg(rgb(RAIN)),
+                );
+                pen.put(19, row, &hour.desc, base);
+            }
+            y = y.saturating_add(1);
+        }
+        y = y.saturating_add(1);
+    }
+    paint_scroll_bar(pen, scroll, total);
+    scroll
+}
+
+/// A bar down the right edge showing which part of `total` rows is in
+/// view, from `scroll` down.  Nothing when they all fit.
+fn paint_scroll_bar(pen: &mut Pen, scroll: usize, total: usize) {
+    let height = usize::from(pen.area.height);
+    if total <= height || height == 0 || pen.area.width == 0 {
+        return;
+    }
+    let x = pen.area.width - 1;
+    let thumb = (height * height / total).max(1);
+    let top = (scroll * height / total).min(height - thumb);
+    let track = pen.base.add_modifier(Modifier::DIM);
+    for row in 0..height {
+        let on = (top..top + thumb).contains(&row);
+        if let Ok(y) = u16::try_from(row) {
+            pen.put(
+                x,
+                y,
+                if on { "┃" } else { "│" },
+                if on { pen.base } else { track },
+            );
+        }
     }
 }
 
@@ -2345,8 +2493,11 @@ fn paint_day_card(pen: &mut Pen, report: &Report, index: usize) {
 }
 
 /// One line per day, for screens too small for cards.
+/// The row the day list starts on, under its gap.
+const DAY_LINES_TOP: u16 = 1;
+
 fn paint_day_lines(pen: &mut Pen, report: &Report) {
-    let top = 1;
+    let top = DAY_LINES_TOP;
     let base = pen.base;
     for (i, day) in report.days.iter().enumerate() {
         let y = top + i as u16;

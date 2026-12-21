@@ -2148,3 +2148,133 @@ async fn the_screen_can_start_in_metric() {
     })
     .await;
 }
+
+/// Where `needle` starts on screen, as (column, row), for every time it
+/// shows.
+fn spots(text: &str, needle: &str) -> Vec<(u16, u16)> {
+    text.lines()
+        .enumerate()
+        .flat_map(|(row, line)| {
+            let chars: Vec<char> = line.chars().collect();
+            let want: Vec<char> = needle.chars().collect();
+            (0..chars.len().saturating_sub(want.len() - 1))
+                .filter(move |&col| chars[col..col + want.len()] == want[..])
+                .map(move |col| (col as u16, row as u16))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The rightmost place `needle` shows: in the dashboard, the column of
+/// days ahead.
+fn in_column(text: &str, needle: &str) -> Option<(u16, u16)> {
+    spots(text, needle).into_iter().max_by_key(|&(col, _)| col)
+}
+
+async fn wheel(app: &mut TestApp, at: (u16, u16), down: bool, times: usize) {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    for _ in 0..times {
+        app.process_event(textual_rs::event::AppEvent::Mouse(MouseEvent {
+            kind: if down {
+                MouseEventKind::ScrollDown
+            } else {
+                MouseEventKind::ScrollUp
+            },
+            column: at.0,
+            row: at.1,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+    app.pilot().settle().await;
+}
+
+/// The days ahead run off the bottom of a short dashboard. The wheel
+/// over the column brings the rest into view, and no further.
+#[tokio::test]
+async fn the_wheel_scrolls_the_days_ahead() {
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let mut app = app_with(130, 36, Status::Ready(report));
+        let before = screen_text(&app);
+        let tue = in_column(&before, "Tue 12/01").expect("Tue in the column");
+        let rows = before.lines().count();
+        // Wednesday's last hours are off the bottom
+        let wed = in_column(&before, "Wed 12/02").expect("Wed in the column");
+        assert!(
+            usize::from(wed.1) + 9 > rows - 2,
+            "the column does not overflow at this size:\n{before}"
+        );
+
+        wheel(&mut app, (tue.0 + 2, tue.1 + 2), true, 40).await;
+        let after = screen_text(&app);
+        // Tuesday has scrolled out of the column, Wednesday is all there
+        let tue_now = in_column(&after, "Tue 12/01");
+        assert!(tue_now.is_none_or(|(col, _)| col < tue.0), "{after}");
+        let wed_now = in_column(&after, "Wed 12/02").expect("Wed still shows");
+        assert!(wed_now.1 < wed.1, "{after}");
+        // and it stops where the last hour meets the bottom: nothing past it
+        assert!(
+            usize::from(wed_now.1) + 9 <= rows,
+            "scrolled past the end:\n{after}"
+        );
+
+        wheel(&mut app, (tue.0 + 2, tue.1 + 2), false, 40).await;
+        assert_eq!(in_column(&screen_text(&app), "Tue 12/01"), Some(tue));
+    })
+    .await;
+}
+
+/// Clicking a day in the list under the tiles scrolls the column to that
+/// day's hours: to its top, or as near as the column goes for the last
+/// day.
+#[tokio::test]
+async fn clicking_a_day_shows_its_hours_in_the_column() {
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let mut app = app_with(130, 36, Status::Ready(report));
+        let before = screen_text(&app);
+        let tue = in_column(&before, "Tue 12/01").expect("Tue in the column");
+        // the list is the leftmost Wed
+        let wed_line = spots(&before, "Wed 12/02")
+            .into_iter()
+            .min_by_key(|&(col, _)| col)
+            .expect("Wed in the list");
+
+        let wed = in_column(&before, "Wed 12/02").expect("Wed in the column");
+        app.pilot().click(wed_line.0 + 2, wed_line.1).await;
+        let after = screen_text(&app);
+        let wed_now = in_column(&after, "Wed 12/02").expect("Wed in the column");
+        assert!(wed_now.1 < wed.1, "Wed did not come up:\n{after}");
+        // Tuesday's heading has gone up out of the column
+        assert!(
+            in_column(&after, "Tue 12/01").is_none_or(|(col, _)| col < tue.0),
+            "{after}"
+        );
+        // and it went as far as the column goes: the wheel takes it no further
+        wheel(&mut app, (tue.0 + 2, tue.1 + 2), true, 5).await;
+        assert_eq!(screen_text(&app), after);
+
+        // today's hours are the cards, so today goes back to the top
+        let mon_line = spots(&after, "Mon 11/30")
+            .into_iter()
+            .min_by_key(|&(col, _)| col)
+            .expect("Mon in the list");
+        app.pilot().click(mon_line.0 + 2, mon_line.1).await;
+        assert_eq!(in_column(&screen_text(&app), "Tue 12/01"), Some(tue));
+    })
+    .await;
+}
+
+/// When everything fits, the wheel leaves the column alone.
+#[tokio::test]
+async fn a_column_that_fits_does_not_scroll() {
+    local(async {
+        let report = weather::parse(SEATTLE).unwrap();
+        let mut app = app_with(130, 60, Status::Ready(report));
+        let before = screen_text(&app);
+        let tue = in_column(&before, "Tue 12/01").expect("Tue in the column");
+        wheel(&mut app, (tue.0 + 2, tue.1 + 2), true, 10).await;
+        assert_eq!(screen_text(&app), before);
+    })
+    .await;
+}
